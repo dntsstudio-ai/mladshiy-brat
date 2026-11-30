@@ -8,6 +8,8 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 use tauri::{ipc::Channel, AppHandle, Manager};
+use llama_cpp::{LlamaModel, LlamaParams, SessionParams, standard_sampler::StandardSampler};
+use std::sync::{Mutex, OnceLock};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -24,7 +26,6 @@ fn now_ms() -> u64 {
 #[serde(rename_all = "camelCase")]
 struct Settings {
     data_dir: String,
-    ollama_url: String,
     model: String,
     system_prompt: String,
 }
@@ -50,8 +51,7 @@ fn load_settings(app: &AppHandle) -> Settings {
         .unwrap_or_else(|_| "data".into());
     Settings {
         data_dir,
-        ollama_url: "http://127.0.0.1:11434".into(),
-        model: "qwen2.5:3b".into(),
+        model: String::new(),
         system_prompt: "Ты — «Младший брат», дружелюбный и толковый ИИ-помощник. Отвечай по-русски, если не попросили иначе. Будь честным: если не знаешь — так и скажи.".into(),
     }
 }
@@ -63,7 +63,6 @@ fn get_settings(app: AppHandle) -> Settings {
 
 #[tauri::command]
 fn save_settings(app: AppHandle, mut settings: Settings) -> Result<(), String> {
-    settings.ollama_url = settings.ollama_url.trim().trim_end_matches('/').to_string();
     settings.data_dir = settings.data_dir.trim().to_string();
     if settings.data_dir.is_empty() {
         return Err("Укажи папку хранения".into());
@@ -262,70 +261,103 @@ fn search(docs: &[(StoredDoc, u64)], query: &str, k: usize) -> Vec<(String, Stri
         .collect()
 }
 
-// ───────────── Ollama ─────────────
+// ───────────── Встроенный движок llama.cpp и локальные GGUF-модели ─────────────
 
-async fn stream_lines(resp: reqwest::Response, mut f: impl FnMut(serde_json::Value)) -> Result<(), String> {
-    let mut stream = resp.bytes_stream();
-    let mut buf: Vec<u8> = Vec::new();
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|e| e.to_string())?;
-        buf.extend_from_slice(&chunk);
-        while let Some(pos) = buf.iter().position(|b| *b == b'\n') {
-            let line: Vec<u8> = buf.drain(..=pos).collect();
-            if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&line) {
-                f(v);
-            }
-        }
-    }
-    Ok(())
+static LOADED_MODEL: OnceLock<Mutex<Option<(String, LlamaModel)>>> = OnceLock::new();
+fn model_cache() -> &'static Mutex<Option<(String, LlamaModel)>> {
+    LOADED_MODEL.get_or_init(|| Mutex::new(None))
 }
 
-const NO_OLLAMA: &str = "Не удалось подключиться к Ollama. Установи и запусти Ollama (ollama.com), затем проверь адрес в настройках.";
-
-#[tauri::command]
-async fn ollama_models(app: AppHandle) -> Result<Vec<String>, String> {
-    let s = load_settings(&app);
-    let r = reqwest::get(format!("{}/api/tags", s.ollama_url))
-        .await
-        .map_err(|_| NO_OLLAMA.to_string())?;
-    let v: serde_json::Value = r.json().await.map_err(|e| e.to_string())?;
-    Ok(v["models"]
-        .as_array()
-        .map(|a| a.iter().filter_map(|m| m["name"].as_str().map(String::from)).collect())
-        .unwrap_or_default())
+fn models_dir(s: &Settings) -> Result<PathBuf, String> {
+    let dir = PathBuf::from(&s.data_dir).join("models");
+    fs::create_dir_all(&dir).map_err(|e| format!("Не удалось создать папку моделей: {e}"))?;
+    Ok(dir)
 }
 
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
-struct PullEvent {
-    status: String,
-    percent: Option<f64>,
+struct LocalModelInfo { name: String, path: String, bytes: u64 }
+
+#[tauri::command]
+fn local_models(app: AppHandle) -> Result<Vec<LocalModelInfo>, String> {
+    let s = load_settings(&app);
+    let dir = models_dir(&s)?;
+    let mut out = Vec::new();
+    for entry in fs::read_dir(dir).map_err(|e| e.to_string())?.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|x| x.to_str()) != Some("gguf") { continue; }
+        if let Ok(meta) = fs::metadata(&path) {
+            out.push(LocalModelInfo {
+                name: path.file_name().unwrap_or_default().to_string_lossy().to_string(),
+                path: path.to_string_lossy().to_string(), bytes: meta.len()
+            });
+        }
+    }
+    out.sort_by(|a,b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    Ok(out)
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct DownloadEvent { status: String, percent: Option<f64> }
+
+#[tauri::command]
+async fn download_model(app: AppHandle, url: String, filename: String, on_event: Channel<DownloadEvent>) -> Result<(), String> {
+    if !url.starts_with("https://") { return Err("Разрешены только HTTPS-ссылки на файл модели".into()); }
+    if !filename.to_lowercase().ends_with(".gguf") || filename.chars().any(|c| c == '/' || c == '\\' || c == ':') || filename.contains("..") {
+        return Err("Имя файла должно быть безопасным и оканчиваться на .gguf".into());
+    }
+    let s = load_settings(&app);
+    let dir = models_dir(&s)?;
+    let target = dir.join(&filename);
+    let temp = dir.join(format!("{filename}.download"));
+    let response = reqwest::Client::new().get(&url).send().await.map_err(|e| format!("Ошибка загрузки: {e}"))?;
+    if !response.status().is_success() { return Err(format!("Сервер вернул HTTP {}", response.status())); }
+    let total = response.content_length();
+    let mut stream = response.bytes_stream();
+    let mut file = tokio::fs::File::create(&temp).await.map_err(|e| e.to_string())?;
+    let mut received: u64 = 0;
+    use tokio::io::AsyncWriteExt;
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|e| format!("Ошибка передачи: {e}"))?;
+        file.write_all(&chunk).await.map_err(|e| e.to_string())?;
+        received += chunk.len() as u64;
+        let percent = total.map(|n| if n > 0 { received as f64 / n as f64 * 100.0 } else { 0.0 });
+        let _ = on_event.send(DownloadEvent { status: format!("Загружено {:.1} МБ", received as f64 / 1_048_576.0), percent });
+    }
+    file.flush().await.map_err(|e| e.to_string())?;
+    drop(file);
+    if received < 1024 * 1024 { let _ = fs::remove_file(&temp); return Err("Файл слишком мал: загрузка модели выглядит неполной".into()); }
+    fs::rename(&temp, &target).map_err(|e| format!("Не удалось сохранить модель: {e}"))?;
+    let _ = on_event.send(DownloadEvent { status: "Модель сохранена локально".into(), percent: Some(100.0) });
+    Ok(())
 }
 
 #[tauri::command]
-async fn pull_model(app: AppHandle, name: String, on_event: Channel<PullEvent>) -> Result<(), String> {
+fn select_model(app: AppHandle, path: String) -> Result<(), String> {
     let s = load_settings(&app);
-    let resp = reqwest::Client::new()
-        .post(format!("{}/api/pull", s.ollama_url))
-        .json(&serde_json::json!({ "name": name, "stream": true }))
-        .send()
-        .await
-        .map_err(|_| NO_OLLAMA.to_string())?;
-    stream_lines(resp, |v| {
-        if let Some(e) = v["error"].as_str() {
-            let _ = on_event.send(PullEvent { status: format!("Ошибка: {e}"), percent: None });
-            return;
-        }
-        let status = v["status"].as_str().unwrap_or("").to_string();
-        let percent = match (v["completed"].as_f64(), v["total"].as_f64()) {
-            (Some(c), Some(t)) if t > 0.0 => Some(c / t * 100.0),
-            _ => None,
-        };
-        let _ = on_event.send(PullEvent { status, percent });
-    })
-    .await?;
-    let _ = on_event.send(PullEvent { status: "Готово".into(), percent: None });
-    Ok(())
+    let candidate = PathBuf::from(&path);
+    let root = models_dir(&s)?;
+    let canonical_root = root.canonicalize().map_err(|e| e.to_string())?;
+    let canonical_file = candidate.canonicalize().map_err(|e| format!("Файл модели не найден: {e}"))?;
+    if !canonical_file.starts_with(&canonical_root) || canonical_file.extension().and_then(|x| x.to_str()) != Some("gguf") {
+        return Err("Модель должна находиться в локальной папке models приложения".into());
+    }
+    let mut updated = s;
+    updated.model = canonical_file.to_string_lossy().to_string();
+    let json = serde_json::to_string_pretty(&updated).map_err(|e| e.to_string())?;
+    fs::write(settings_path(&app)?, json).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn engine_status(app: AppHandle) -> Result<String, String> {
+    let s = load_settings(&app);
+    let p = PathBuf::from(&s.model);
+    if !p.is_file() { return Ok("Модель не выбрана. Скачай GGUF-файл в настройках.".into()); }
+    let cache = model_cache().lock().map_err(|_| "Ошибка блокировки движка")?;
+    if cache.as_ref().map(|(loaded, _)| loaded == &s.model).unwrap_or(false) {
+        Ok(format!("Модель загружена в память: {}", p.file_name().unwrap_or_default().to_string_lossy()))
+    } else { Ok("Модель скачана, но ещё не загружена в память".into()) }
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -377,37 +409,34 @@ async fn chat(
     }
     msgs.extend(messages);
 
-    let resp = match reqwest::Client::new()
-        .post(format!("{}/api/chat", s.ollama_url))
-        .json(&serde_json::json!({ "model": s.model, "messages": msgs, "stream": true }))
-        .send()
-        .await
-    {
-        Ok(r) => r,
-        Err(_) => {
-            let _ = on_event.send(ChatEvent::Error(NO_OLLAMA.into()));
-            return Ok(());
-        }
-    };
-    if !resp.status().is_success() {
-        let t = resp.text().await.unwrap_or_default();
-        let _ = on_event.send(ChatEvent::Error(format!(
-            "Ollama ответила ошибкой: {t}\nВозможно, модель «{}» ещё не скачана — сделай это в «Настройках».",
-            s.model
-        )));
-        return Ok(());
-    }
-
-    stream_lines(resp, |v| {
-        if let Some(e) = v["error"].as_str() {
-            let _ = on_event.send(ChatEvent::Error(e.to_string()));
-        } else if let Some(t) = v["message"]["content"].as_str() {
-            if !t.is_empty() {
-                let _ = on_event.send(ChatEvent::Token(t.to_string()));
+    let model_path = s.model.clone();
+    let prompt = msgs.iter().map(|m| {
+        let role = match m.role.as_str() { "system" => "system", "assistant" => "assistant", _ => "user" };
+        format!("<|im_start|>{role}\n{}<|im_end|>\n", m.content)
+    }).collect::<String>() + "<|im_start|>assistant\n";
+    let event_channel = on_event.clone();
+    let result = tokio::task::spawn_blocking(move || -> Result<(), String> {
+        if !PathBuf::from(&model_path).is_file() { return Err("Сначала скачай GGUF-модель и выбери её в настройках".into()); }
+        let model = {
+            let mut cache = model_cache().lock().map_err(|_| "Не удалось получить доступ к движку")?;
+            if cache.as_ref().map(|(p, _)| p != &model_path).unwrap_or(true) {
+                let loaded = LlamaModel::load_from_file(&model_path, LlamaParams::default())
+                    .map_err(|e| format!("Не удалось загрузить GGUF-модель: {e}"))?;
+                *cache = Some((model_path.clone(), loaded));
             }
+            cache.as_ref().unwrap().1.clone()
+        };
+        let mut session = model.create_session(SessionParams { n_ctx: 4096, n_threads: 4, n_threads_batch: 4, ..SessionParams::default() })
+            .map_err(|e| format!("Не удалось создать контекст модели: {e}"))?;
+        session.advance_context(prompt).map_err(|e| format!("Ошибка обработки запроса: {e}"))?;
+        let completions = session.start_completing_with(StandardSampler::default(), 768)
+            .map_err(|e| format!("Не удалось запустить генерацию: {e}"))?.into_strings();
+        for piece in completions {
+            if !piece.is_empty() { let _ = event_channel.send(ChatEvent::Token(piece)); }
         }
-    })
-    .await?;
+        Ok(())
+    }).await.map_err(|e| e.to_string())?;
+    if let Err(e) = result { let _ = on_event.send(ChatEvent::Error(e)); }
     let _ = on_event.send(ChatEvent::Done);
     Ok(())
 }
@@ -421,8 +450,10 @@ pub fn run() {
             add_doc,
             list_docs,
             delete_doc,
-            ollama_models,
-            pull_model,
+            local_models,
+            download_model,
+            select_model,
+            engine_status,
             chat
         ])
         .run(tauri::generate_context!())

@@ -20,6 +20,11 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
+      - name: Install LLVM (libclang for llama.cpp bindings)
+        uses: KyleMayes/install-llvm-action@v2
+        with:
+          version: "18"
+
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: src-tauri

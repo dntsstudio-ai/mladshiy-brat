@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Channel, invoke } from "@tauri-apps/api/core";
 
-type Settings = { dataDir: string; ollamaUrl: string; model: string; systemPrompt: string };
+type Settings = { dataDir: string; model: string; systemPrompt: string };
+type LocalModel = { name: string; path: string; bytes: number };
 type Msg = { role: "user" | "assistant"; content: string; sources?: string[]; error?: boolean };
 type ChatEvent =
   | { event: "token"; data: string }
@@ -15,24 +16,37 @@ const fmt = (n: number) =>
   n < 1024 ? `${n} Б` : n < 1048576 ? `${(n / 1024).toFixed(1)} КБ` : `${(n / 1048576).toFixed(1)} МБ`;
 
 const SOON = [
-  { icon: "🎨", title: "Рисование", sub: "Stable Diffusion" },
-  { icon: "🎬", title: "Видео и монтаж", sub: "ffmpeg + модели" },
-  { icon: "💻", title: "Программирование", sub: "кодовая модель" },
-  { icon: "🧠", title: "Обучение", sub: "LoRA и дистилляция" },
+  { icon: "image", title: "Рисование", sub: "Stable Diffusion" },
+  { icon: "film", title: "Видео и монтаж", sub: "ffmpeg + модели" },
+  { icon: "code", title: "Программирование", sub: "кодовая модель" },
+  { icon: "brain", title: "Обучение", sub: "LoRA и дистилляция" },
 ];
+
+function Icon({ name }: { name: string }) {
+  const paths: Record<string, string> = {
+    chat: "M21 11.5a8.4 8.4 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.4 8.4 0 0 1-3.8-.9L3 21l1.9-5.7a8.4 8.4 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.4 8.4 0 0 1 3.8-.9h.5a8.5 8.5 0 0 1 8 8z",
+    book: "M4 19.5A2.5 2.5 0 0 1 6.5 17H20 M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z",
+    settings: "M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1-1.6 2.8-.2-.1a1.7 1.7 0 0 0-1.8.2l-.2.1h-3.2l-.1-.2a1.7 1.7 0 0 0-1.5-1l-.2-.1-1.6-2.8.1-.2a1.7 1.7 0 0 0-.3-1.8l-.1-.2v-3.2l.2-.1a1.7 1.7 0 0 0 1-1.5l.1-.2 2.8-1.6.2.1a1.7 1.7 0 0 0 1.8-.3l.2-.1h3.2l.1.2a1.7 1.7 0 0 0 1.5 1l.2.1 1.6 2.8-.1.2a1.7 1.7 0 0 0 .3 1.8l.1.2v3.2z",
+    image: "M3 3h18v18H3z M8.5 10a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3z M21 15l-5-5L5 21",
+    film: "M4 4h16v16H4z M4 8h16 M4 16h16 M8 4v4 M16 4v4 M8 16v4 M16 16v4",
+    code: "m8 8-4 4 4 4m8-8 4 4-4 4m-3-10-2 12",
+    brain: "M12 18V5a3 3 0 0 0-5.8-.9A4 4 0 0 0 4 11a4 4 0 0 0 2 7.5h6zm0 0V5a3 3 0 0 1 5.8-.9A4 4 0 0 1 20 11a4 4 0 0 1-2 7.5H12z",
+  };
+  return <svg className="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d={paths[name] || paths.brain} /></svg>;
+}
 
 export default function App() {
   const [tab, setTab] = useState<Tab>("chat");
   const [settings, setSettings] = useState<Settings | null>(null);
-  const [models, setModels] = useState<string[]>([]);
-  const [online, setOnline] = useState(false);
+  const [models, setModels] = useState<LocalModel[]>([]);
+  const [engineStatus, setEngineStatus] = useState("Проверка локального движка…");
 
   const refresh = useCallback(async () => {
     try {
-      setModels(await invoke<string[]>("ollama_models"));
-      setOnline(true);
-    } catch {
-      setOnline(false);
+      setModels(await invoke<LocalModel[]>("local_models"));
+      setEngineStatus(await invoke<string>("engine_status"));
+    } catch (e) {
+      setEngineStatus(String(e));
       setModels([]);
     }
   }, []);
@@ -57,13 +71,13 @@ export default function App() {
           <div className="logo" />
           <span>Младший брат</span>
         </div>
-        <button className={`nav ${tab === "chat" ? "on" : ""}`} onClick={() => setTab("chat")}>💬 Чат</button>
-        <button className={`nav ${tab === "memory" ? "on" : ""}`} onClick={() => setTab("memory")}>📚 Память</button>
-        <button className={`nav ${tab === "settings" ? "on" : ""}`} onClick={() => setTab("settings")}>⚙️ Настройки</button>
+        <button className={`nav ${tab === "chat" ? "on" : ""}`} onClick={() => setTab("chat")}><Icon name="chat" />Чат</button>
+        <button className={`nav ${tab === "memory" ? "on" : ""}`} onClick={() => setTab("memory")}><Icon name="book" />Память</button>
+        <button className={`nav ${tab === "settings" ? "on" : ""}`} onClick={() => setTab("settings")}><Icon name="settings" />Настройки</button>
         <div className="soon-title">Скоро</div>
         {SOON.map((s) => (
           <div className="soon" key={s.title}>
-            <span>{s.icon}</span>
+            <Icon name={s.icon} />
             <div>
               <div>{s.title}</div>
               <small>{s.sub}</small>
@@ -72,22 +86,22 @@ export default function App() {
         ))}
         <div className="spacer" />
         <div className="status">
-          <i className={online ? "dot ok" : "dot bad"} />
-          {online ? "Ollama подключена" : "Ollama не найдена"}
+          <i className={engineStatus.includes("загружена в память") ? "dot ok" : "dot bad"} />
+          {engineStatus}
         </div>
       </aside>
       <main className="main">
         {tab === "chat" && (
-          <Chat settings={settings} models={models} online={online} setModel={(m) => save({ ...settings, model: m })} />
+          <Chat settings={settings} models={models} engineStatus={engineStatus} setModel={async (m) => { await invoke("select_model", { path: m }); await save({ ...settings, model: m }); }} />
         )}
         {tab === "memory" && <Memory />}
-        {tab === "settings" && <SettingsView settings={settings} onSave={save} online={online} models={models} refresh={refresh} />}
+        {tab === "settings" && <SettingsView settings={settings} onSave={save} engineStatus={engineStatus} models={models} refresh={refresh} />}
       </main>
     </div>
   );
 }
 
-function Chat({ settings, models, online, setModel }: { settings: Settings; models: string[]; online: boolean; setModel: (m: string) => void }) {
+function Chat({ settings, models, setModel }: { settings: Settings; models: LocalModel[]; engineStatus: string; setModel: (m: string) => void }) {
   const [msgs, setMsgs] = useState<Msg[]>([]);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
@@ -138,10 +152,8 @@ function Chat({ settings, models, online, setModel }: { settings: Settings; mode
             <input type="checkbox" checked={mem} onChange={(e) => setMem(e.target.checked)} /> Использовать память
           </label>
           <select value={settings.model} onChange={(e) => setModel(e.target.value)}>
-            {!models.includes(settings.model) && <option value={settings.model}>{settings.model}</option>}
-            {models.map((m) => (
-              <option key={m}>{m}</option>
-            ))}
+            <option value="">Выбрать локальную модель</option>
+            {models.map((m) => <option key={m.path} value={m.path}>{m.name}</option>)}
           </select>
           <button className="ghost" onClick={() => setMsgs([])}>Очистить</button>
         </div>
@@ -152,9 +164,9 @@ function Chat({ settings, models, online, setModel }: { settings: Settings; mode
             <div className="logo big" />
             <h1>Привет! Я твой младший брат.</h1>
             <p>
-              {online
-                ? "Спроси что угодно. Всё, что ты загрузишь во вкладке «Память», я смогу использовать в ответах."
-                : "Сначала установи и запусти Ollama (ollama.com), затем скачай модель в «Настройках»."}
+              {settings.model && models.some((m) => m.path === settings.model)
+                ? "Спроси что угодно. Модель работает непосредственно на твоём компьютере."
+                : "Скачай GGUF-модель в настройках и выбери её. Для работы не нужны облачные API."}
             </p>
           </div>
         )}
@@ -275,10 +287,11 @@ function Memory() {
   );
 }
 
-function SettingsView({ settings, onSave, online, models, refresh }: { settings: Settings; onSave: (s: Settings) => Promise<void>; online: boolean; models: string[]; refresh: () => void }) {
+function SettingsView({ settings, onSave, engineStatus, models, refresh }: { settings: Settings; onSave: (s: Settings) => Promise<void>; engineStatus: string; models: LocalModel[]; refresh: () => void }) {
   const [s, setS] = useState(settings);
   const [msg, setMsg] = useState("");
-  const [pull, setPull] = useState("qwen2.5:3b");
+  const [downloadUrl, setDownloadUrl] = useState("https://huggingface.co/bartowski/Qwen2.5-3B-Instruct-GGUF/resolve/main/Qwen2.5-3B-Instruct-Q4_K_M.gguf");
+  const [filename, setFilename] = useState("Qwen2.5-3B-Instruct-Q4_K_M.gguf");
   const [prog, setProg] = useState("");
 
   async function save() {
@@ -294,7 +307,7 @@ function SettingsView({ settings, onSave, online, models, refresh }: { settings:
     const ch = new Channel<{ status: string; percent?: number | null }>();
     ch.onmessage = (m) => setProg(m.status + (m.percent != null ? ` ${m.percent.toFixed(0)}%` : ""));
     try {
-      await invoke("pull_model", { name: pull, onEvent: ch });
+      await invoke("download_model", { url: downloadUrl, filename, onEvent: ch });
       refresh();
     } catch (e) {
       setProg(String(e));
@@ -308,12 +321,10 @@ function SettingsView({ settings, onSave, online, models, refresh }: { settings:
         <label>Папка хранения (отдельный диск, например D:\MladshiyBrat)
           <input value={s.dataDir} onChange={(e) => setS({ ...s, dataDir: e.target.value })} />
         </label>
-        <label>Адрес Ollama
-          <input value={s.ollamaUrl} onChange={(e) => setS({ ...s, ollamaUrl: e.target.value })} />
-        </label>
         <label>Модель по умолчанию
-          <input list="m" value={s.model} onChange={(e) => setS({ ...s, model: e.target.value })} />
-          <datalist id="m">{models.map((m) => <option key={m} value={m} />)}</datalist>
+          <select value={s.model} onChange={(e) => setS({ ...s, model: e.target.value })}>
+            <option value="">Не выбрана</option>{models.map((m) => <option key={m.path} value={m.path}>{m.name}</option>)}
+          </select>
         </label>
         <label>Характер и инструкции
           <textarea rows={4} value={s.systemPrompt} onChange={(e) => setS({ ...s, systemPrompt: e.target.value })} />
@@ -322,15 +333,19 @@ function SettingsView({ settings, onSave, online, models, refresh }: { settings:
           <button className="primary" onClick={save}>Сохранить</button>
           <span className="muted">{msg}</span>
         </div>
-        <small className="muted">Уже сохранённые данные при смене папки не переносятся — перенеси папку «knowledge» вручную.</small>
+        <small className="muted">При смене папки перенеси каталоги knowledge и models вручную.</small>
       </div>
       <h3>Модели</h3>
       <div className="form">
-        <div className="status"><i className={online ? "dot ok" : "dot bad"} />{online ? `Ollama работает, моделей: ${models.length}` : "Ollama не запущена — установи её с ollama.com"}</div>
+        <div className="status"><i className={engineStatus.includes("загружена в память") ? "dot ok" : "dot bad"} />{engineStatus}</div>
+        <label>Прямая HTTPS-ссылка на GGUF-файл
+          <input value={downloadUrl} onChange={(e) => setDownloadUrl(e.target.value)} placeholder="https://huggingface.co/.../model.gguf" />
+        </label>
         <div className="actions">
-          <input value={pull} onChange={(e) => setPull(e.target.value)} placeholder="например qwen2.5:3b" />
-          <button className="primary" disabled={!online} onClick={doPull}>Скачать модель</button>
+          <input value={filename} onChange={(e) => setFilename(e.target.value)} placeholder="model.gguf" />
+          <button className="primary" disabled={!downloadUrl.startsWith("https://") || !filename.endsWith(".gguf")} onClick={doPull}>Скачать локально</button>
         </div>
+        <div className="muted">Локальные модели: {models.length}. Файлы сохраняются в папку models внутри выбранного хранилища.</div>
         <span className="muted">{prog}</span>
       </div>
     </div>
