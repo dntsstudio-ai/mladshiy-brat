@@ -32,6 +32,38 @@ jobs:
       - name: Install frontend deps
         run: npm install
 
+      - name: Fetch Rust dependencies
+        run: cargo fetch --manifest-path src-tauri/Cargo.toml
+
+      - name: Patch Qwen2 tied embeddings in bundled llama.cpp
+        shell: pwsh
+        run: |
+          $registry = Join-Path $env:USERPROFILE ".cargo\registry\src"
+          $package = Get-ChildItem $registry -Directory -Recurse -Filter "llama-cpp-sys-2-0.1.161" | Select-Object -First 1
+          if (-not $package) { throw "llama-cpp-sys-2 0.1.161 source package not found after cargo fetch" }
+          $source = Join-Path $package.FullName "llama.cpp/src/models/qwen2.cpp"
+          if (-not (Test-Path $source)) { throw "Qwen2 loader source not found: $source" }
+          $content = [System.IO.File]::ReadAllText($source)
+          $old = 'output = create_tensor(tn(LLM_TENSOR_OUTPUT, "weight"), {n_embd, n_vocab}, 0);'
+          $new = @'
+          output = create_tensor(tn(LLM_TENSOR_OUTPUT, "weight"), {n_embd, n_vocab}, TENSOR_NOT_REQUIRED);
+          if (output == NULL) {
+              output = create_tensor(tn(LLM_TENSOR_TOKEN_EMBD, "weight"), {n_embd, n_vocab}, TENSOR_DUPLICATED);
+          }
+          '@
+          if ($content.Contains($old)) {
+              $content = $content.Replace($old, $new.Trim())
+              [System.IO.File]::WriteAllText($source, $content, [System.Text.UTF8Encoding]::new($false))
+              Write-Host "Patched Qwen2 loader: output.weight falls back to tied token_embd.weight"
+          } elseif ($content.Contains("TENSOR_DUPLICATED")) {
+              Write-Host "Qwen2 tied-embedding fallback already present"
+          } else {
+              throw "Could not locate expected output tensor declaration in qwen2.cpp; refusing to build an unpatched engine"
+          }
+
+      - name: Clean cached llama.cpp native build
+        run: cargo clean --manifest-path src-tauri/Cargo.toml -p llama-cpp-sys-2
+
       - name: Generate icons from app-icon.png
         run: npx tauri icon app-icon.png
 

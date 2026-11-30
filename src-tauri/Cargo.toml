@@ -1,6 +1,6 @@
 [package]
 name = "mladshiy-brat"
-version = "0.2.1"
+version = "0.2.2"
 description = "Локальный ИИ-помощник"
 edition = "2021"
 
@@ -22,7 +22,7 @@ zstd = "0.13"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["fmt"] }
 tracing-appender = "0.2"
-llama_cpp = { version = "0.3.2", default-features = false, features = ["avx2"] }
+llama-cpp-2 = { version = "0.1.161", features = ["sampler"] }
 
 [profile.release]
 opt-level = "s"

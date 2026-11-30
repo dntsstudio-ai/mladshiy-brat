@@ -8,7 +8,15 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 use tauri::{ipc::Channel, AppHandle, Manager};
-use llama_cpp::{LlamaModel, LlamaParams, SessionParams, standard_sampler::StandardSampler};
+use llama_cpp_2::{
+    context::params::LlamaContextParams,
+    llama_backend::LlamaBackend,
+    llama_batch::LlamaBatch,
+    model::{params::LlamaModelParams, LlamaModel},
+    sampling::LlamaSampler,
+    send_logs_to_tracing, LogOptions,
+};
+use std::num::NonZeroU32;
 use std::sync::{Mutex, OnceLock};
 use tracing::{debug, error, info, warn};
 use tracing_appender::non_blocking::WorkerGuard;
@@ -27,6 +35,7 @@ fn init_engine_logging(app: &AppHandle) {
         .with_writer(writer)
         .with_max_level(tracing::Level::DEBUG)
         .try_init();
+    send_logs_to_tracing(LogOptions::default().with_logs_enabled(true));
 }
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -281,8 +290,14 @@ fn search(docs: &[(StoredDoc, u64)], query: &str, k: usize) -> Vec<(String, Stri
 
 // ───────────── Встроенный движок llama.cpp и локальные GGUF-модели ─────────────
 
-static LOADED_MODEL: OnceLock<Mutex<Option<(String, LlamaModel)>>> = OnceLock::new();
-fn model_cache() -> &'static Mutex<Option<(String, LlamaModel)>> {
+struct EngineState {
+    // Порядок важен: модель уничтожается раньше backend, который должен жить дольше неё.
+    model: LlamaModel,
+    backend: LlamaBackend,
+}
+
+static LOADED_MODEL: OnceLock<Mutex<Option<(String, EngineState)>>> = OnceLock::new();
+fn model_cache() -> &'static Mutex<Option<(String, EngineState)>> {
     LOADED_MODEL.get_or_init(|| Mutex::new(None))
 }
 
@@ -301,14 +316,19 @@ fn ensure_model_loaded(model_path: &str) -> Result<(), String> {
         error!(path = %path.display(), header = %found, "Неверная сигнатура GGUF");
         return Err(format!("Файл не похож на GGUF: неверная сигнатура заголовка ({found:?})"));
     }
-    debug!(bytes = metadata.len(), "Заголовок GGUF корректен; передаю файл в llama.cpp");
+    debug!(bytes = metadata.len(), "Заголовок GGUF корректен; передаю файл в обновлённый llama.cpp");
     let mut cache = model_cache().lock().map_err(|_| "Не удалось получить доступ к движку")?;
     if cache.as_ref().map(|(p, _)| p != model_path).unwrap_or(true) {
-        info!("Начинаю загрузку весов через llama.cpp");
-        let loaded = LlamaModel::load_from_file(model_path, LlamaParams::default())
-            .map_err(|e| { error!(error = %e, "llama.cpp вернул ошибку загрузки модели"); format!("Не удалось загрузить GGUF-модель: {e}") })?;
-        *cache = Some((model_path.to_string(), loaded));
-        info!("Модель успешно загружена в память");
+        info!("Инициализирую backend llama.cpp");
+        let backend = LlamaBackend::init()
+            .map_err(|e| format!("Не удалось инициализировать llama.cpp backend: {e}"))?;
+        info!("Загружаю модель через llama-cpp-2 0.1.161");
+        let model = LlamaModel::load_from_file(&backend, &path, &LlamaModelParams::default())
+            .map_err(|e| { error!(error = %e, "Обновлённый llama.cpp не смог загрузить GGUF"); format!("Не удалось загрузить GGUF-модель: {e}") })?;
+        let params_count = model.n_params();
+        let context_train = model.n_ctx_train();
+        *cache = Some((model_path.to_string(), EngineState { model, backend }));
+        info!(parameters = params_count, trained_context = context_train, "Модель успешно загружена в память");
     } else {
         debug!("Модель уже присутствует в кеше движка");
     }
@@ -475,17 +495,52 @@ async fn chat(
     let result = tokio::task::spawn_blocking(move || -> Result<(), String> {
         if !PathBuf::from(&model_path).is_file() { return Err("Сначала скачай GGUF-модель и выбери её в настройках".into()); }
         ensure_model_loaded(&model_path)?;
-        let model = {
-            let cache = model_cache().lock().map_err(|_| "Не удалось получить доступ к движку")?;
-            cache.as_ref().ok_or("Модель не появилась в кеше после загрузки")?.1.clone()
-        };
-        let mut session = model.create_session(SessionParams { n_ctx: 4096, n_threads: 4, n_threads_batch: 4, ..SessionParams::default() })
+
+        let cache = model_cache().lock().map_err(|_| "Не удалось получить доступ к движку")?;
+        let (_, engine) = cache.as_ref().ok_or("Модель не появилась в кеше после загрузки")?;
+        let model = &engine.model;
+        let ctx_params = LlamaContextParams::default()
+            .with_n_ctx(NonZeroU32::new(4096))
+            .with_n_threads(4)
+            .with_n_threads_batch(4);
+        let mut ctx = model.new_context(&engine.backend, ctx_params)
             .map_err(|e| format!("Не удалось создать контекст модели: {e}"))?;
-        session.advance_context(prompt).map_err(|e| format!("Ошибка обработки запроса: {e}"))?;
-        let completions = session.start_completing_with(StandardSampler::default(), 768)
-            .map_err(|e| format!("Не удалось запустить генерацию: {e}"))?.into_strings();
-        for piece in completions {
-            if !piece.is_empty() { let _ = event_channel.send(ChatEvent::Token(piece)); }
+        let tokens = model.vocab().tokenize(prompt.as_bytes(), true, true);
+        if tokens.is_empty() { return Err("Текст запроса не удалось преобразовать в токены".into()); }
+        if tokens.len() + 768 > ctx.n_ctx() as usize {
+            return Err(format!("Слишком длинная история диалога: {} токенов при контексте {}. Начни новый чат или сократи историю.", tokens.len(), ctx.n_ctx()));
+        }
+        let mut batch = LlamaBatch::new(tokens.len().max(512), 1);
+        let last_index = tokens.len() as i32 - 1;
+        for (i, token) in tokens.into_iter().enumerate() {
+            batch.add(token, i as i32, &[0], i as i32 == last_index)
+                .map_err(|e| format!("Не удалось подготовить запрос модели: {e}"))?;
+        }
+        ctx.decode(&mut batch).map_err(|e| format!("Ошибка обработки запроса: {e}"))?;
+
+        let mut sampler = LlamaSampler::chain_simple([
+            LlamaSampler::top_k(40),
+            LlamaSampler::top_p(0.9, 1),
+            LlamaSampler::temp(0.7),
+            LlamaSampler::dist(42),
+        ]);
+        let mut n_cur = batch.n_tokens();
+        let mut generated = 0usize;
+        while generated < 768 && (n_cur as u32) < ctx.n_ctx() {
+            let token = sampler.sample(&ctx, batch.n_tokens() - 1);
+            sampler.accept(token);
+            if model.vocab().is_eog(token) { break; }
+            let piece = model.vocab().token_to_piece(token, true, None);
+            if !piece.is_empty() {
+                let text = String::from_utf8_lossy(&piece).into_owned();
+                let _ = event_channel.send(ChatEvent::Token(text));
+            }
+            batch.clear();
+            batch.add(token, n_cur, &[0], true)
+                .map_err(|e| format!("Не удалось подготовить следующий токен: {e}"))?;
+            n_cur += 1;
+            generated += 1;
+            ctx.decode(&mut batch).map_err(|e| format!("Ошибка генерации ответа: {e}"))?;
         }
         Ok(())
     }).await.map_err(|e| e.to_string())?;
