@@ -10,6 +10,24 @@ use std::{
 use tauri::{ipc::Channel, AppHandle, Manager};
 use llama_cpp::{LlamaModel, LlamaParams, SessionParams, standard_sampler::StandardSampler};
 use std::sync::{Mutex, OnceLock};
+use tracing::{debug, error, info, warn};
+use tracing_appender::non_blocking::WorkerGuard;
+
+static LOG_GUARD: OnceLock<Mutex<WorkerGuard>> = OnceLock::new();
+
+fn init_engine_logging(app: &AppHandle) {
+    let Ok(log_dir) = app.path().app_log_dir() else { return; };
+    if fs::create_dir_all(&log_dir).is_err() { return; }
+    let file_appender = tracing_appender::rolling::never(log_dir, "engine.log");
+    let (writer, guard) = tracing_appender::non_blocking(file_appender);
+    let _ = LOG_GUARD.set(Mutex::new(guard));
+    let _ = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_target(true)
+        .with_writer(writer)
+        .with_max_level(tracing::Level::DEBUG)
+        .try_init();
+}
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -268,6 +286,45 @@ fn model_cache() -> &'static Mutex<Option<(String, LlamaModel)>> {
     LOADED_MODEL.get_or_init(|| Mutex::new(None))
 }
 
+fn ensure_model_loaded(model_path: &str) -> Result<(), String> {
+    let path = PathBuf::from(model_path);
+    info!(path = %path.display(), "Запрошена загрузка локальной GGUF-модели");
+    let metadata = fs::metadata(&path).map_err(|e| format!("Не удаётся прочитать файл модели: {e}"))?;
+    if !metadata.is_file() { return Err("Путь модели не является файлом".into()); }
+    if metadata.len() < 1024 * 1024 { return Err("Файл модели подозрительно мал (меньше 1 МиБ)".into()); }
+    let mut header = [0u8; 4];
+    use std::io::Read;
+    let mut file = fs::File::open(&path).map_err(|e| format!("Не удаётся открыть GGUF: {e}"))?;
+    file.read_exact(&mut header).map_err(|e| format!("Не удаётся прочитать заголовок GGUF: {e}"))?;
+    if &header != b"GGUF" {
+        let found = String::from_utf8_lossy(&header).to_string();
+        error!(path = %path.display(), header = %found, "Неверная сигнатура GGUF");
+        return Err(format!("Файл не похож на GGUF: неверная сигнатура заголовка ({found:?})"));
+    }
+    debug!(bytes = metadata.len(), "Заголовок GGUF корректен; передаю файл в llama.cpp");
+    let mut cache = model_cache().lock().map_err(|_| "Не удалось получить доступ к движку")?;
+    if cache.as_ref().map(|(p, _)| p != model_path).unwrap_or(true) {
+        info!("Начинаю загрузку весов через llama.cpp");
+        let loaded = LlamaModel::load_from_file(model_path, LlamaParams::default())
+            .map_err(|e| { error!(error = %e, "llama.cpp вернул ошибку загрузки модели"); format!("Не удалось загрузить GGUF-модель: {e}") })?;
+        *cache = Some((model_path.to_string(), loaded));
+        info!("Модель успешно загружена в память");
+    } else {
+        debug!("Модель уже присутствует в кеше движка");
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn load_model(app: AppHandle) -> Result<String, String> {
+    let settings = load_settings(&app);
+    if settings.model.trim().is_empty() { return Err("Сначала выбери GGUF-модель в настройках".into()); }
+    let path = settings.model;
+    tokio::task::spawn_blocking(move || ensure_model_loaded(&path))
+        .await.map_err(|e| format!("Задача загрузки завершилась с ошибкой: {e}"))??;
+    Ok("Модель успешно загружена в оперативную память".into())
+}
+
 fn models_dir(s: &Settings) -> Result<PathBuf, String> {
     let dir = PathBuf::from(&s.data_dir).join("models");
     fs::create_dir_all(&dir).map_err(|e| format!("Не удалось создать папку моделей: {e}"))?;
@@ -417,14 +474,10 @@ async fn chat(
     let event_channel = on_event.clone();
     let result = tokio::task::spawn_blocking(move || -> Result<(), String> {
         if !PathBuf::from(&model_path).is_file() { return Err("Сначала скачай GGUF-модель и выбери её в настройках".into()); }
+        ensure_model_loaded(&model_path)?;
         let model = {
-            let mut cache = model_cache().lock().map_err(|_| "Не удалось получить доступ к движку")?;
-            if cache.as_ref().map(|(p, _)| p != &model_path).unwrap_or(true) {
-                let loaded = LlamaModel::load_from_file(&model_path, LlamaParams::default())
-                    .map_err(|e| format!("Не удалось загрузить GGUF-модель: {e}"))?;
-                *cache = Some((model_path.clone(), loaded));
-            }
-            cache.as_ref().unwrap().1.clone()
+            let cache = model_cache().lock().map_err(|_| "Не удалось получить доступ к движку")?;
+            cache.as_ref().ok_or("Модель не появилась в кеше после загрузки")?.1.clone()
         };
         let mut session = model.create_session(SessionParams { n_ctx: 4096, n_threads: 4, n_threads_batch: 4, ..SessionParams::default() })
             .map_err(|e| format!("Не удалось создать контекст модели: {e}"))?;
@@ -444,6 +497,7 @@ async fn chat(
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .setup(|app| { init_engine_logging(app.handle()); Ok(()) })
         .invoke_handler(tauri::generate_handler![
             get_settings,
             save_settings,
@@ -454,6 +508,7 @@ pub fn run() {
             download_model,
             select_model,
             engine_status,
+            load_model,
             chat
         ])
         .run(tauri::generate_context!())

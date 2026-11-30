@@ -293,6 +293,22 @@ function SettingsView({ settings, onSave, engineStatus, models, refresh }: { set
   const [downloadUrl, setDownloadUrl] = useState("https://huggingface.co/bartowski/Qwen2.5-3B-Instruct-GGUF/resolve/main/Qwen2.5-3B-Instruct-Q4_K_M.gguf");
   const [filename, setFilename] = useState("Qwen2.5-3B-Instruct-Q4_K_M.gguf");
   const [prog, setProg] = useState("");
+  const [loadBusy, setLoadBusy] = useState(false);
+
+  async function testLoad() {
+    setLoadBusy(true);
+    setProg("Проверяю GGUF и загружаю модель через встроенный llama.cpp…");
+    try {
+      const result = await invoke<string>("load_model");
+      setProg(result);
+      refresh();
+    } catch (e) {
+      setProg(`Ошибка загрузки: ${String(e)}. Подробности: engine.log в папке журналов приложения.`);
+      refresh();
+    } finally {
+      setLoadBusy(false);
+    }
+  }
 
   async function save() {
     try {
@@ -346,6 +362,10 @@ function SettingsView({ settings, onSave, engineStatus, models, refresh }: { set
           <button className="primary" disabled={!downloadUrl.startsWith("https://") || !filename.endsWith(".gguf")} onClick={doPull}>Скачать локально</button>
         </div>
         <div className="muted">Локальные модели: {models.length}. Файлы сохраняются в папку models внутри выбранного хранилища.</div>
+        <div className="actions">
+          <button className="primary" disabled={!s.model || loadBusy} onClick={testLoad}>{loadBusy ? "Загружаю…" : "Проверить и загрузить модель"}</button>
+        </div>
+        <small className="muted">Диагностический журнал: папка журналов приложения, файл engine.log. В нём сохраняются сообщения встроенного llama.cpp.</small>
         <span className="muted">{prog}</span>
       </div>
     </div>
