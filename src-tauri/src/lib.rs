@@ -761,6 +761,24 @@ fn probe_gpu_backend() -> Result<(), String> {
         .clone()
 }
 
+fn cpu_features_text() -> String {
+    #[cfg(target_arch = "x86_64")]
+    {
+        format!(
+            "у процессора: AVX {}, AVX2 {}, FMA {}, F16C {}, BMI2 {}",
+            if std::is_x86_feature_detected!("avx") { "есть" } else { "нет" },
+            if std::is_x86_feature_detected!("avx2") { "есть" } else { "нет" },
+            if std::is_x86_feature_detected!("fma") { "есть" } else { "нет" },
+            if std::is_x86_feature_detected!("f16c") { "есть" } else { "нет" },
+            if std::is_x86_feature_detected!("bmi2") { "есть" } else { "нет" },
+        )
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        String::from("архитектура не x86_64")
+    }
+}
+
 fn hex_code(c: Option<i32>) -> String {
     match c {
         Some(v) => format!("{:#010X}", v as u32),
@@ -812,8 +830,16 @@ fn probe_model_load(model_path: &str, gpu_layers: u32) -> Result<(), String> {
         .map(|t| { let l: Vec<&str> = t.lines().rev().take(8).collect(); l.into_iter().rev().collect::<Vec<_>>().join("\n") })
         .unwrap_or_default();
     error!(code = %hex_code(status.code()), "Пробная загрузка модели завершилась аварией");
+    let hint = if status.code().map(|c| c as u32) == Some(0xC000_001D) {
+        format!(
+            "\nКод 0xC000001D = «недопустимая инструкция»: движок собран под инструкции, которых нет в этом процессоре ({}). Пересобери приложение с включённым «режимом совместимости процессора» (Actions → Run workflow).",
+            cpu_features_text()
+        )
+    } else {
+        String::new()
+    };
     Err(format!(
-        "Движок упал при загрузке модели (код {}). Приложение осталось работать. Полный журнал: {}\n\nПоследние строки:\n{}",
+        "Движок упал при загрузке модели (код {}). Приложение осталось работать.{hint}\nПолный журнал: {}\n\nПоследние строки:\n{}",
         hex_code(status.code()),
         log_path.map(|p| p.display().to_string()).unwrap_or_default(),
         tail
