@@ -191,3 +191,21 @@ button { font: inherit; cursor: pointer; }
   *, *::before, *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; }
 }
 @media (max-width: 980px) { .bar-right .check:nth-child(2) { display: none; } .chats { width: 160px; } }
+
+/* Рисование */
+.draw-grid { display: grid; grid-template-columns: minmax(300px, 1fr) minmax(300px, 1fr); gap: 16px; align-items: start; }
+.draw-out { display: flex; flex-direction: column; gap: 6px; align-items: center; min-height: 260px; }
+.draw-out img { max-width: 100%; max-height: 62vh; border-radius: 12px; border: 1px solid var(--line); }
+.draw-empty { display: flex; flex-direction: column; align-items: center; gap: 8px; margin-top: 80px; }
+.progress { height: 6px; background: var(--panel2); border-radius: 999px; overflow: hidden; }
+.progress i { display: block; height: 100%; background: linear-gradient(90deg, var(--accent), var(--accent2)); transition: width .25s; }
+.gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 8px; }
+.thumb { position: relative; aspect-ratio: 1; border-radius: 10px; overflow: hidden; border: 1px solid var(--line); cursor: pointer; background: var(--panel); }
+.thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.thumb .mini { position: absolute; top: 4px; right: 4px; opacity: 0; background: var(--panel); }
+.thumb:hover .mini { opacity: 1; }
+@media (max-width: 900px) { .draw-grid { grid-template-columns: 1fr; } }
+
+.crashbar { display: flex; gap: 12px; align-items: center; justify-content: space-between; padding: 8px 18px; background: rgba(255,190,80,.12); border-bottom: 1px solid var(--warn); color: var(--warn); font-size: 12.5px; }
+.main { display: flex; flex-direction: column; }
+.main > .chatpage, .main > .page { flex: 1; height: auto; min-height: 0; }

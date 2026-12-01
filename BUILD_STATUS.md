@@ -1,4 +1,4 @@
-# Младший брат 0.3.0 — статус
+# Младший брат 0.4.0 — статус
 
 Основа: твоя версия 0.2.2 (llama-cpp-2 0.1.161, патч Qwen2 tied embeddings в workflow сохранён без изменений).
 
@@ -26,3 +26,11 @@
 The 2026-12-01 GitHub Actions log confirmed that the Ninja/MSVC environment fix worked. The new failure occurred while compiling `vulkan-shaders-gen.cpp`: the workflow installed LLVM/Clang 18, but the Windows MSVC standard library in the runner requires Clang 19.0.0 or newer (`STL1000`).
 
 The workflow now installs LLVM/Clang 20 and verifies the `clang-cl.exe` version before starting the native Vulkan build. The Vulkan feature, Ninja generator, MSVC developer environment, and Qwen2 tied-embedding patch are retained. This is a source/workflow fix; a successful Windows build has not yet been run in this environment.
+
+
+## 0.4.0
+- Основа — твоя версия 0.3.2 (workflow с Ninja, windows-2022, Clang 20 сохранён без изменений).
+- Вылет при загрузке 4-гигабайтной модели: нативное падение Vulkan из-за нехватки видеопамяти при 99 слоях. Теперь 99 = автоподбор по `nvidia-smi` (если недоступен — предполагается ~3,3 ГБ свободных), плюс файл-метка `load_guard.txt` в папке настроек: при аварии следующий запуск снижает слои и контекст.
+- Кэш контекста: постоянный контекст llama.cpp в `EngineState` (Box<LlamaModel> + контекст с продлённым временем жизни, unsafe), повторное использование общего префикса через `clear_kv_cache_seq`. Подборки из уроков и знаний вставляются перед последним вопросом, чтобы не ломать префикс.
+- Рисование: команды `sd_status`, `sd_install_engine` (GitHub API → zip → `tar -xf`), `sd_download_model`, `sd_generate` (процесс `sd-cli`, прогресс из stderr), `sd_gallery`, `sd_image`, `sd_delete_image`, `sd_stop`; вкладка `Draw.tsx`.
+- Не проверено: компиляция Rust этих изменений (нет crates.io в среде подготовки) — если `cargo` выдаст ошибки, пришли текст.

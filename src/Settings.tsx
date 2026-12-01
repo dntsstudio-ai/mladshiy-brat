@@ -115,7 +115,7 @@ export default function SettingsView({
           </select>
         </label>
         <div className="grid2">
-          <label>Слоёв на видеокарте (99 = все, 0 = только процессор)
+          <label>Слоёв на видеокарте (99 = подобрать автоматически по свободной видеопамяти, 0 = только процессор)
             <input type="number" min={0} max={99} value={s.gpuLayers} onChange={(e) => setS({ ...s, gpuLayers: Math.max(0, Number(e.target.value) || 0) })} />
           </label>
           <label>Окно контекста (память чата)
