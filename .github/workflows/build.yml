@@ -39,10 +39,20 @@ jobs:
         with:
           arch: x64
 
-      - name: Install LLVM (libclang for llama.cpp bindings)
+      - name: Install LLVM (Clang 20 for MSVC STL compatibility)
         uses: KyleMayes/install-llvm-action@v2
         with:
-          version: "18"
+          version: "20"
+
+      - name: Verify Clang compiler version
+        shell: pwsh
+        run: |
+          $clang = Get-Command clang-cl.exe -ErrorAction Stop
+          $version = (& $clang.Source --version | Select-Object -First 1)
+          Write-Host "Using: $version"
+          if ($version -notmatch 'clang version (19|2[0-9])\.') {
+            throw "Clang 19 or newer is required by the installed MSVC STL; found: $version"
+          }
 
       - name: Install Vulkan SDK (GPU build)
         if: env.USE_GPU == 'true'

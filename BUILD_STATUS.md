@@ -19,3 +19,10 @@
 - Типы TypeScript прогнаны: остались только ошибки из-за отсутствия `@types/react` в среде подготовки (`npm install` их ставит).
 - Вызовы llama-cpp-2 сверены с твоим рабочим кодом 0.2.2 (токенизация, batch, сэмплер, контекст).
 - Rust в среде подготовки скомпилировать не удалось (нет доступа к crates.io), поэтому `cargo check`, сборку NSIS и запуск на модели нужно выполнить в GitHub Actions и на ПК. Если появятся ошибки компиляции — присылай текст.
+
+
+## Build fix 0.3.2 — Clang/MSVC STL compatibility
+
+The 2026-12-01 GitHub Actions log confirmed that the Ninja/MSVC environment fix worked. The new failure occurred while compiling `vulkan-shaders-gen.cpp`: the workflow installed LLVM/Clang 18, but the Windows MSVC standard library in the runner requires Clang 19.0.0 or newer (`STL1000`).
+
+The workflow now installs LLVM/Clang 20 and verifies the `clang-cl.exe` version before starting the native Vulkan build. The Vulkan feature, Ninja generator, MSVC developer environment, and Qwen2 tied-embedding patch are retained. This is a source/workflow fix; a successful Windows build has not yet been run in this environment.
