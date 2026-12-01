@@ -720,6 +720,44 @@ fn auto_gpu_layers(model_bytes: u64) -> u32 {
     (budget / per_layer).clamp(0, 99) as u32
 }
 
+/// В сборке с Vulkan инициализация движка может уронить весь процесс (сбойный видеодрайвер).
+/// Поэтому сначала проверяем её в отдельном процессе: упал он — вернём понятную ошибку, а не закроем приложение.
+fn probe_gpu_backend() -> Result<(), String> {
+    static RESULT: OnceLock<Result<(), String>> = OnceLock::new();
+    RESULT
+        .get_or_init(|| {
+            if !cfg!(feature = "vulkan") { return Ok(()); }
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            let mut c = Command::new(exe);
+            c.arg("--probe-gpu");
+            #[cfg(windows)]
+            c.creation_flags(0x0800_0000);
+            let mut child = c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+                .spawn().map_err(|e| format!("Не удалось запустить проверку видеокарты: {e}"))?;
+            let started = std::time::Instant::now();
+            loop {
+                match child.try_wait() {
+                    Ok(Some(st)) if st.success() => return Ok(()),
+                    Ok(Some(st)) => {
+                        error!(status = ?st, "Проверка Vulkan завершилась аварией");
+                        return Err(format!(
+                            "Инициализация видеокарты (Vulkan) в этой сборке аварийно завершается ({st}). Видеодрайвер или Vulkan на этом компьютере не подходит. Собери версию без GPU (Actions → Run workflow → снять галочку GPU) или обнови драйвер видеокарты."
+                        ));
+                    }
+                    Ok(None) => {
+                        if started.elapsed() > Duration::from_secs(90) {
+                            let _ = child.kill();
+                            return Err("Проверка видеокарты (Vulkan) зависла более чем на 90 секунд".into());
+                        }
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                    Err(e) => return Err(e.to_string()),
+                }
+            }
+        })
+        .clone()
+}
+
 fn ensure_model_loaded(model_path: &str, gpu_layers: u32) -> Result<(), String> {
     let path = PathBuf::from(model_path);
     info!(path = %path.display(), "Запрошена загрузка локальной GGUF-модели");
@@ -741,6 +779,7 @@ fn ensure_model_loaded(model_path: &str, gpu_layers: u32) -> Result<(), String> 
     if cache.as_ref().map(|(k, _)| *k != key).unwrap_or(true) {
         // Старый backend нужно освободить до повторной инициализации.
         *cache = None;
+        probe_gpu_backend()?;
         info!("Инициализирую backend llama.cpp");
         let backend = LlamaBackend::init()
             .map_err(|e| format!("Не удалось инициализировать llama.cpp backend: {e}"))?;
@@ -2125,6 +2164,11 @@ fn reveal_path(path: String) -> Result<(), String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Служебный запуск: проверка, переживёт ли процесс инициализацию llama.cpp/Vulkan.
+    if std::env::args().any(|a| a == "--probe-gpu") {
+        let ok = LlamaBackend::init().is_ok();
+        std::process::exit(if ok { 0 } else { 2 });
+    }
     tauri::Builder::default()
         .setup(|app| {
             init_engine_logging(app.handle());
