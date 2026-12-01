@@ -115,9 +115,18 @@ export default function SettingsView({
           </select>
         </label>
         <div className="grid2">
-          <label>Слоёв на видеокарте (99 = подобрать автоматически по свободной видеопамяти, 0 = только процессор)
-            <input type="number" min={0} max={99} value={s.gpuLayers} onChange={(e) => setS({ ...s, gpuLayers: Math.max(0, Number(e.target.value) || 0) })} />
-          </label>
+          <div>
+            <label className="check">
+              <input type="checkbox" checked={s.gpuLayers > 0} onChange={(e) => setS({ ...s, gpuLayers: e.target.checked ? 99 : 0 })} />
+              Использовать видеокарту
+            </label>
+            {s.gpuLayers > 0 && (
+              <label>Слоёв на видеокарте (99 = подобрать автоматически)
+                <input type="number" min={1} max={99} value={s.gpuLayers} onChange={(e) => setS({ ...s, gpuLayers: Math.min(99, Math.max(1, Number(e.target.value) || 1)) })} />
+              </label>
+            )}
+            {s.gpuLayers === 0 && <small className="muted">Модель считается только на процессоре: медленнее, но без риска сбоев видеодрайвера.</small>}
+          </div>
           <label>Окно контекста (память чата)
             <select value={s.nCtx} onChange={(e) => setS({ ...s, nCtx: Number(e.target.value) })}>
               <option value={4096}>4096 — экономно</option>

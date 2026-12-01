@@ -36,6 +36,8 @@ static CANCEL: AtomicBool = AtomicBool::new(false);
 static REUSED_TOKENS: AtomicUsize = AtomicUsize::new(0);
 static PROMPT_TOKENS: AtomicUsize = AtomicUsize::new(0);
 static EFFECTIVE_LAYERS: AtomicUsize = AtomicUsize::new(0);
+static IN_PROBE: AtomicBool = AtomicBool::new(false);
+static VERIFIED: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
 static GUARD_PATH: OnceLock<PathBuf> = OnceLock::new();
 static CRASH_NOTE: OnceLock<Mutex<String>> = OnceLock::new();
 
@@ -723,6 +725,7 @@ fn auto_gpu_layers(model_bytes: u64) -> u32 {
 /// В сборке с Vulkan инициализация движка может уронить весь процесс (сбойный видеодрайвер).
 /// Поэтому сначала проверяем её в отдельном процессе: упал он — вернём понятную ошибку, а не закроем приложение.
 fn probe_gpu_backend() -> Result<(), String> {
+    if IN_PROBE.load(Ordering::Relaxed) { return Ok(()); }
     static RESULT: OnceLock<Result<(), String>> = OnceLock::new();
     RESULT
         .get_or_init(|| {
@@ -758,6 +761,65 @@ fn probe_gpu_backend() -> Result<(), String> {
         .clone()
 }
 
+fn hex_code(c: Option<i32>) -> String {
+    match c {
+        Some(v) => format!("{:#010X}", v as u32),
+        None => "неизвестен".into(),
+    }
+}
+
+/// Пробная загрузка модели в отдельном процессе. Если движок упадёт «наглухо» (драйвер, память,
+/// несовместимый процессор), приложение останется живым и покажет код аварии и журнал.
+fn probe_model_load(model_path: &str, gpu_layers: u32) -> Result<(), String> {
+    if IN_PROBE.load(Ordering::Relaxed) { return Ok(()); }
+    let key = model_key(model_path, gpu_layers);
+    let verified = VERIFIED.get_or_init(|| Mutex::new(Vec::new()));
+    if verified.lock().map(|v| v.contains(&key)).unwrap_or(false) { return Ok(()); }
+    let log_path = GUARD_PATH.get().and_then(|g| g.parent().map(|d| d.join("probe.log")));
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let mut c = Command::new(exe);
+    c.arg("--probe-load").arg(model_path).arg(gpu_layers.to_string());
+    #[cfg(windows)]
+    c.creation_flags(0x0800_0000);
+    c.stdin(Stdio::null()).stdout(Stdio::null());
+    match log_path.as_ref().and_then(|p| fs::File::create(p).ok()) {
+        Some(f) => { c.stderr(Stdio::from(f)); }
+        None => { c.stderr(Stdio::null()); }
+    }
+    info!("Пробная загрузка модели в отдельном процессе");
+    let mut child = c.spawn().map_err(|e| format!("Не удалось запустить пробную загрузку: {e}"))?;
+    let started = std::time::Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if started.elapsed() > Duration::from_secs(300) {
+                    let _ = child.kill();
+                    return Err("Пробная загрузка модели зависла более чем на 5 минут".into());
+                }
+                std::thread::sleep(Duration::from_millis(150));
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+    };
+    if status.success() {
+        if let Ok(mut v) = verified.lock() { v.push(key); }
+        return Ok(());
+    }
+    let tail = log_path
+        .as_ref()
+        .and_then(|p| fs::read_to_string(p).ok())
+        .map(|t| { let l: Vec<&str> = t.lines().rev().take(8).collect(); l.into_iter().rev().collect::<Vec<_>>().join("\n") })
+        .unwrap_or_default();
+    error!(code = %hex_code(status.code()), "Пробная загрузка модели завершилась аварией");
+    Err(format!(
+        "Движок упал при загрузке модели (код {}). Приложение осталось работать. Полный журнал: {}\n\nПоследние строки:\n{}",
+        hex_code(status.code()),
+        log_path.map(|p| p.display().to_string()).unwrap_or_default(),
+        tail
+    ))
+}
+
 fn ensure_model_loaded(model_path: &str, gpu_layers: u32) -> Result<(), String> {
     let path = PathBuf::from(model_path);
     info!(path = %path.display(), "Запрошена загрузка локальной GGUF-модели");
@@ -780,6 +842,7 @@ fn ensure_model_loaded(model_path: &str, gpu_layers: u32) -> Result<(), String> 
         // Старый backend нужно освободить до повторной инициализации.
         *cache = None;
         probe_gpu_backend()?;
+        probe_model_load(model_path, gpu_layers)?;
         info!("Инициализирую backend llama.cpp");
         let backend = LlamaBackend::init()
             .map_err(|e| format!("Не удалось инициализировать llama.cpp backend: {e}"))?;
@@ -2165,6 +2228,20 @@ fn reveal_path(path: String) -> Result<(), String> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // Служебный запуск: проверка, переживёт ли процесс инициализацию llama.cpp/Vulkan.
+    let argv: Vec<String> = std::env::args().collect();
+    if let Some(i) = argv.iter().position(|a| a == "--probe-load") {
+        IN_PROBE.store(true, Ordering::Relaxed);
+        let _ = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(std::io::stderr)
+            .with_max_level(tracing::Level::DEBUG)
+            .try_init();
+        send_logs_to_tracing(LogOptions::default().with_logs_enabled(true));
+        let path = argv.get(i + 1).cloned().unwrap_or_default();
+        let gpu: u32 = argv.get(i + 2).and_then(|v| v.parse().ok()).unwrap_or(0);
+        let ok = ensure_model_loaded(&path, gpu).is_ok();
+        std::process::exit(if ok { 0 } else { 3 });
+    }
     if std::env::args().any(|a| a == "--probe-gpu") {
         let ok = LlamaBackend::init().is_ok();
         std::process::exit(if ok { 0 } else { 2 });
