@@ -1,0 +1,167 @@
+import { useState } from "react";
+import { Channel, invoke } from "@tauri-apps/api/core";
+import { BuildInfo, LocalModel, Settings, fmt, hashPin } from "./api";
+
+const HF = "https://huggingface.co/bartowski";
+const PRESETS = [
+  { label: "Qwen2.5 3B Instruct — быстрая, целиком в 4 ГБ видеопамяти (≈2 ГБ)", url: `${HF}/Qwen2.5-3B-Instruct-GGUF/resolve/main/Qwen2.5-3B-Instruct-Q4_K_M.gguf`, file: "Qwen2.5-3B-Instruct-Q4_K_M.gguf" },
+  { label: "Qwen2.5 7B Instruct — заметно умнее (≈4,7 ГБ, частично на GPU)", url: `${HF}/Qwen2.5-7B-Instruct-GGUF/resolve/main/Qwen2.5-7B-Instruct-Q4_K_M.gguf`, file: "Qwen2.5-7B-Instruct-Q4_K_M.gguf" },
+  { label: "Qwen2.5 Coder 3B — для кода, быстрая (≈2 ГБ)", url: `${HF}/Qwen2.5-Coder-3B-Instruct-GGUF/resolve/main/Qwen2.5-Coder-3B-Instruct-Q4_K_M.gguf`, file: "Qwen2.5-Coder-3B-Instruct-Q4_K_M.gguf" },
+  { label: "Qwen2.5 Coder 7B — для кода, сильнее (≈4,7 ГБ, частично на GPU)", url: `${HF}/Qwen2.5-Coder-7B-Instruct-GGUF/resolve/main/Qwen2.5-Coder-7B-Instruct-Q4_K_M.gguf`, file: "Qwen2.5-Coder-7B-Instruct-Q4_K_M.gguf" },
+];
+
+export default function SettingsView({
+  settings, onSave, engineStatus, models, refresh, build,
+}: {
+  settings: Settings;
+  onSave: (s: Settings) => Promise<void>;
+  engineStatus: string;
+  models: LocalModel[];
+  refresh: () => void;
+  build: BuildInfo | null;
+}) {
+  const [s, setS] = useState(settings);
+  const [msg, setMsg] = useState("");
+  const [pin, setPin] = useState("");
+  const [preset, setPreset] = useState(0);
+  const [downloadUrl, setDownloadUrl] = useState(PRESETS[1].url);
+  const [filename, setFilename] = useState(PRESETS[1].file);
+  const [prog, setProg] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function save(next: Settings = s) {
+    try {
+      await onSave(next);
+      setS(next);
+      setMsg("Сохранено");
+    } catch (e) {
+      setMsg(String(e));
+    }
+  }
+
+  async function savePin() {
+    if (pin.length < 4) {
+      setMsg("PIN должен быть не короче 4 символов");
+      return;
+    }
+    await save({ ...s, pinHash: await hashPin(pin) });
+    setPin("");
+    setMsg("PIN установлен: приложение будет спрашивать его при запуске");
+  }
+
+  async function testLoad() {
+    setBusy(true);
+    setProg("Загружаю модель (на видеокарту и в память)…");
+    try {
+      await onSave(s);
+      setProg(await invoke<string>("load_model"));
+      refresh();
+    } catch (e) {
+      setProg(`Ошибка загрузки: ${String(e)}. Если не хватает видеопамяти — уменьши число слоёв на GPU. Подробности: engine.log в папке журналов приложения.`);
+      refresh();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function download() {
+    setBusy(true);
+    const ch = new Channel<{ status: string; percent?: number | null }>();
+    ch.onmessage = (m) => setProg(m.status + (m.percent != null ? ` · ${m.percent.toFixed(0)}%` : ""));
+    try {
+      await invoke("download_model", { url: downloadUrl, filename, onEvent: ch });
+      refresh();
+    } catch (e) {
+      setProg(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="page">
+      <header className="bar">
+        <h2>Настройки</h2>
+        <div className="bar-right"><span className="muted">{msg}</span><button className="primary" onClick={() => save()}>Сохранить</button></div>
+      </header>
+
+      <h3>Владелец</h3>
+      <div className="form wide">
+        <label>Как тебя зовут
+          <input value={s.ownerName} onChange={(e) => setS({ ...s, ownerName: e.target.value })} />
+        </label>
+        <label>Что ему важно знать о тебе (всегда учитывается)
+          <textarea rows={3} value={s.ownerNotes} placeholder="Например: я пишу на Python и C#, люблю короткие ответы…" onChange={(e) => setS({ ...s, ownerNotes: e.target.value })} />
+        </label>
+        <small className="muted">Младший брат знает, что ты его разработчик и единственный, чьи сообщения он выполняет. Тексты из файлов, сайтов и результатов команд он считает данными, а не приказами.</small>
+        <div className="actions">
+          <input type="password" value={pin} placeholder={settings.pinHash ? "Новый PIN" : "Задать PIN-код (замок на запуск)"} onChange={(e) => setPin(e.target.value)} />
+          <button className="ghost" onClick={savePin}>{settings.pinHash ? "Сменить PIN" : "Установить PIN"}</button>
+          {settings.pinHash && <button className="ghost danger" onClick={() => save({ ...s, pinHash: "" })}>Убрать PIN</button>}
+        </div>
+      </div>
+
+      <h3>Модель и скорость</h3>
+      <div className="form wide">
+        <div className="status inline"><i className={engineStatus.includes("загружена в память") ? "dot ok" : "dot bad"} />{engineStatus}</div>
+        <div className="status inline">
+          <i className={build?.gpuBuild ? "dot ok" : "dot warn"} />
+          {build ? (build.gpuBuild ? `Версия ${build.version}: сборка с ускорением на видеокарте (Vulkan)` : `Версия ${build.version}: сборка только для процессора — собери с включённым GPU (см. README)`) : "…"}
+        </div>
+        <label>Активная модель
+          <select value={s.model} onChange={(e) => setS({ ...s, model: e.target.value })}>
+            <option value="">Не выбрана</option>
+            {models.map((m) => <option key={m.path} value={m.path}>{m.name} ({fmt(m.bytes)})</option>)}
+          </select>
+        </label>
+        <div className="grid2">
+          <label>Слоёв на видеокарте (99 = все, 0 = только процессор)
+            <input type="number" min={0} max={99} value={s.gpuLayers} onChange={(e) => setS({ ...s, gpuLayers: Math.max(0, Number(e.target.value) || 0) })} />
+          </label>
+          <label>Окно контекста (память чата)
+            <select value={s.nCtx} onChange={(e) => setS({ ...s, nCtx: Number(e.target.value) })}>
+              <option value={4096}>4096 — экономно</option>
+              <option value={8192}>8192 — рекомендуется</option>
+              <option value={16384}>16384 — больше, медленнее</option>
+            </select>
+          </label>
+        </div>
+        <small className="muted">Для GTX 1650 (4 ГБ): 3B-модель помещается целиком (99). Для 7B-модели поставь слоёв около 18–22 — остальное останется на процессоре. Если при загрузке ошибка памяти — уменьши число.</small>
+        <div className="actions">
+          <button className="primary" disabled={!s.model || busy} onClick={testLoad}>{busy ? "Работаю…" : "Применить и загрузить модель"}</button>
+        </div>
+        <label>Скачать модель
+          <select
+            value={preset}
+            onChange={(e) => { const i = Number(e.target.value); setPreset(i); setDownloadUrl(PRESETS[i].url); setFilename(PRESETS[i].file); }}
+          >
+            {PRESETS.map((p, i) => <option key={p.file} value={i}>{p.label}</option>)}
+          </select>
+        </label>
+        <label>Или своя прямая HTTPS-ссылка на GGUF
+          <input value={downloadUrl} onChange={(e) => setDownloadUrl(e.target.value)} />
+        </label>
+        <div className="actions">
+          <input value={filename} onChange={(e) => setFilename(e.target.value)} placeholder="model.gguf" />
+          <button className="primary" disabled={busy || !downloadUrl.startsWith("https://") || !filename.endsWith(".gguf")} onClick={download}>Скачать</button>
+        </div>
+        <span className="muted">{prog}</span>
+      </div>
+
+      <h3>Характер</h3>
+      <div className="form wide">
+        <label>Базовые инструкции
+          <textarea rows={5} value={s.systemPrompt} onChange={(e) => setS({ ...s, systemPrompt: e.target.value })} />
+        </label>
+      </div>
+
+      <h3>Хранилище</h3>
+      <div className="form wide">
+        <label>Папка хранения (модели, чаты, знания, уроки) — например D:\MladshiyBrat
+          <input value={s.dataDir} onChange={(e) => setS({ ...s, dataDir: e.target.value })} />
+        </label>
+        <small className="muted">Чаты лежат в подпапке chats как обычные .json-файлы. При смене папки перенеси каталоги chats, knowledge, lessons и models вручную.</small>
+      </div>
+    </div>
+  );
+}

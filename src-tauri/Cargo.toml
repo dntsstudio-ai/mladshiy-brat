@@ -1,12 +1,16 @@
 [package]
 name = "mladshiy-brat"
-version = "0.2.2"
+version = "0.3.0"
 description = "Локальный ИИ-помощник"
 edition = "2021"
 
 [lib]
 name = "mladshiy_brat_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
+
+[features]
+# Ускорение на видеокарте (NVIDIA/AMD/Intel) через Vulkan. Включается флагом сборки: --features vulkan
+vulkan = ["llama-cpp-2/vulkan"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

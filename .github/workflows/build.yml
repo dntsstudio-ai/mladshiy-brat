@@ -2,11 +2,20 @@ name: Build installer
 
 on:
   workflow_dispatch:
+    inputs:
+      gpu:
+        description: "Собрать с ускорением на видеокарте (Vulkan)"
+        type: boolean
+        default: true
   push:
     tags: ["v*"]
 
 permissions:
   contents: write
+
+env:
+  # На запуске по тегу GPU включён всегда; вручную — по галочке.
+  USE_GPU: ${{ github.event_name == 'push' || inputs.gpu }}
 
 jobs:
   windows:
@@ -25,9 +34,18 @@ jobs:
         with:
           version: "18"
 
+      - name: Install Vulkan SDK (GPU build)
+        if: env.USE_GPU == 'true'
+        uses: jakoch/install-vulkan-sdk-action@v1
+        with:
+          install_runtime: false
+          cache: true
+          stripdown: false
+
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+          key: gpu-${{ env.USE_GPU }}
 
       - name: Install frontend deps
         run: npm install
@@ -67,7 +85,12 @@ jobs:
       - name: Generate icons from app-icon.png
         run: npx tauri icon app-icon.png
 
-      - name: Build installer
+      - name: Build installer (GPU / Vulkan)
+        if: env.USE_GPU == 'true'
+        run: npm run tauri build -- --features vulkan
+
+      - name: Build installer (CPU only)
+        if: env.USE_GPU != 'true'
         run: npm run tauri build
 
       - uses: actions/upload-artifact@v4
