@@ -16,10 +16,14 @@ permissions:
 env:
   # На запуске по тегу GPU включён всегда; вручную — по галочке.
   USE_GPU: ${{ github.event_name == 'push' || inputs.gpu }}
+  # Ninja avoids the Visual Studio ExternalProject install/configure failure
+  # in ggml-vulkan (vulkan-shaders-gen).
+  CMAKE_GENERATOR: Ninja
 
 jobs:
   windows:
-    runs-on: windows-latest
+    # Pin a known Windows toolchain; avoid VS 2026 generator regressions in nested Vulkan builds.
+    runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
 
@@ -28,6 +32,12 @@ jobs:
           node-version: 20
 
       - uses: dtolnay/rust-toolchain@stable
+
+      # Ninja needs the MSVC compiler environment (cl.exe, INCLUDE, LIB).
+      - name: Configure MSVC developer environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
 
       - name: Install LLVM (libclang for llama.cpp bindings)
         uses: KyleMayes/install-llvm-action@v2

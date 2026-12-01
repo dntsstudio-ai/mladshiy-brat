@@ -3,12 +3,17 @@
 Основа: твоя версия 0.2.2 (llama-cpp-2 0.1.161, патч Qwen2 tied embeddings в workflow сохранён без изменений).
 
 ## Что изменено относительно 0.2.2
-- Cargo: фича `vulkan` (`--features vulkan`), workflow ставит Vulkan SDK и собирает с GPU по умолчанию (галочка при ручном запуске).
+- Cargo: фича `vulkan` (`--features vulkan`), workflow ставит Vulkan SDK и собирает с GPU по умолчанию (галочка при ручном запуске). Для Windows CI закреплён `windows-2022`, MSVC developer environment и CMake/Ninja: это обходит сбой вложенного Visual Studio ExternalProject `vulkan-shaders-gen` (`C1083` / `VCEnd`), найденный в Actions.
 - Движок: `n_gpu_layers`, окно контекста из настроек (по умолчанию 8192), обработка запроса порциями по 512 токенов, остановка генерации, корректная сборка UTF-8 из токенов, обрезка и сжатие длинной истории.
 - Чаты: `chats/*.json` (атомарная запись), автоназвание, режимы chat/code.
 - Инструменты (`read_file`, `list_dir`, `write_file`, `run_command`, `web_search`, `web_fetch`) — каждый вызов через окно подтверждения.
 - Обучение: уроки (zstd), экспорт JSONL, учитель по OpenAI-совместимому API.
 - Интерфейс: переписан, индикатор состояния, «ход мысли», плавный вывод по кадрам.
+
+## Исправление сборки 0.3.1
+- В логе 0.3.0 `llama-cpp-sys-2` падал при конфигурации `ggml-vulkan`: вложенный `vulkan-shaders-gen` создавал Visual Studio project, затем MSBuild не мог корректно выполнить configure/install. Это не ошибка Rust-кода или GGUF-модели.
+- Workflow переведён на `windows-2022` и генератор `Ninja`; `ilammy/msvc-dev-cmd@v1` подготавливает `cl.exe`, `INCLUDE` и `LIB`, необходимые Ninja для MSVC. GPU/Vulkan не отключён.
+- Патч Qwen2 tied embeddings сохранён.
 
 ## Проверка
 - Типы TypeScript прогнаны: остались только ошибки из-за отсутствия `@types/react` в среде подготовки (`npm install` их ставит).
