@@ -1,9 +1,6 @@
 mod agent;
 mod codex;
-<<<<<<< HEAD
 mod toolproto;
-=======
->>>>>>> a799be2796a63bad1809bf5841a6294914183a54
 use futures_util::StreamExt;
 use llama_cpp_2::{
     context::{params::LlamaContextParams, LlamaContext},
@@ -1660,87 +1657,6 @@ fn api_generate(s: &Settings, msgs: &[Msg], tools: bool, mut on_token: impl FnMu
     })
 }
 
-/// Адрес API: https везде, http — только для сервера на этом же компьютере.
-fn api_endpoint(base: &str) -> Result<String, String> {
-    let full = format!("{}/chat/completions", base.trim().trim_end_matches('/'));
-    let u = reqwest::Url::parse(&full).map_err(|_| "Неверный адрес API".to_string())?;
-    let local = matches!(u.host_str(), Some("localhost") | Some("127.0.0.1"));
-    if u.scheme() == "https" || (u.scheme() == "http" && local) {
-        Ok(full)
-    } else {
-        Err("Нужен https:// (http:// разрешён только для localhost)".into())
-    }
-}
-
-/// Убирает самые старые сообщения (кроме системных), пока история не станет умеренной.
-fn trim_for_api(msgs: &mut Vec<Msg>) {
-    while msgs.iter().map(|m| m.content.len()).sum::<usize>() > 120_000 {
-        match msgs.iter().position(|m| m.role != "system") {
-            Some(i) if i + 1 < msgs.len() => { msgs.remove(i); }
-            _ => break,
-        }
-    }
-}
-
-/// Потоковый ответ от OpenAI-совместимого API. Вызывается из блокирующего потока.
-fn api_generate(s: &Settings, msgs: &[Msg], tools: bool, mut on_token: impl FnMut(&str)) -> Result<String, String> {
-    let url = api_endpoint(&s.api_url)?;
-    if s.api_model.trim().is_empty() {
-        return Err("Укажи название модели API в настройках".into());
-    }
-    // Многие серверы принимают только одно системное сообщение — объединяем.
-    let system = msgs.iter().filter(|m| m.role == "system").map(|m| m.content.as_str()).collect::<Vec<_>>().join("\n\n");
-    let mut list = vec![json!({"role": "system", "content": system})];
-    list.extend(msgs.iter().filter(|m| m.role != "system").map(|m| json!({"role": m.role, "content": m.content})));
-    let body = json!({"model": s.api_model.trim(), "messages": list, "stream": true});
-
-    tokio::runtime::Handle::current().block_on(async {
-        let client = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(20))
-            .read_timeout(Duration::from_secs(180))
-            .build()
-            .map_err(|e| e.to_string())?;
-        let mut req = client.post(&url).json(&body);
-        if !s.api_key.trim().is_empty() {
-            req = req.bearer_auth(s.api_key.trim());
-        }
-        let mut resp = req.send().await.map_err(|e| format!("Сеть: {e}"))?;
-        if !resp.status().is_success() {
-            let status = resp.status();
-            let text = resp.text().await.unwrap_or_default();
-            return Err(format!("API ответил HTTP {status}: {}", truncate_chars(&text, 400)));
-        }
-        let mut buf: Vec<u8> = Vec::new();
-        let mut out = String::new();
-        'stream: while let Some(chunk) = resp.chunk().await.map_err(|e| format!("Обрыв связи: {e}"))? {
-            if CANCEL.load(Ordering::SeqCst) { break; }
-            buf.extend_from_slice(&chunk);
-            while let Some(n) = buf.iter().position(|&b| b == b'\n') {
-                let line: Vec<u8> = buf.drain(..=n).collect();
-                let line = String::from_utf8_lossy(&line);
-                let Some(data) = line.trim().strip_prefix("data:") else { continue };
-                if data.trim() == "[DONE]" { break 'stream; }
-                let Ok(v) = serde_json::from_str::<Value>(data.trim()) else { continue };
-                if let Some(t) = v["choices"][0]["delta"]["content"].as_str() {
-                    out.push_str(t);
-                    on_token(t);
-                    // После вызова инструмента ждём его результат, дальше не читаем.
-                    if tools {
-                        if let Some(i) = out.find("</tool_call>") {
-                            out.truncate(i);
-                            break 'stream;
-                        }
-                    }
-                }
-            }
-        }
-        if out.is_empty() && !CANCEL.load(Ordering::SeqCst) {
-            return Err("API не прислал текста (проверь адрес и модель)".into());
-        }
-        Ok::<String, String>(out)
-    })
-}
-
 #[derive(Serialize, Clone)]
 #[serde(tag = "event", content = "data", rename_all = "camelCase")]
 enum ChatEvent {
@@ -1773,29 +1689,10 @@ fn build_system(s: &Settings, mode: &str, tools: bool, project_dir: &str) -> Str
         t.push_str("\n\nРЕЖИМ ПРОГРАММИРОВАНИЯ. Ты — внимательный программист. Сначала коротко пойми задачу, затем давай рабочий код в блоках ``` с указанием языка. Объясняй важное кратко. Не выдумывай несуществующие функции и библиотеки; если не уверен — скажи.");
     }
     if tools {
-<<<<<<< HEAD
         t.push_str(&toolproto::system_block());
         if !project_dir.trim().is_empty() {
             t.push_str(&format!("\nРабочая папка проекта: {}", project_dir.trim()));
         }
-=======
-        t.push_str("\n\nИНСТРУМЕНТЫ. Чтобы воспользоваться компьютером или интернетом, напиши ровно один блок и остановись:\n<tool_call>\n{\"name\": \"имя_инструмента\", \"arguments\": {...}}\n</tool_call>\n\
-Доступные инструменты:\n\
-- read_file {\"path\": \"...\"} — прочитать текстовый файл\n\
-- list_dir {\"path\": \"...\"} — показать файлы в папке\n\
-- write_file {\"path\": \"...\", \"content\": \"...\"} — создать или перезаписать файл\n\
-- run_command {\"command\": \"...\"} — выполнить команду в командной строке Windows\n\
-- search_files {\"query\": \"...\"} — найти строку во всех файлах проекта\n\
-- edit_file {\"path\": \"...\", \"old\": \"...\", \"new\": \"...\"} — заменить один точный фрагмент файла (предпочитай это перезаписи)\n\
-- undo_edit {} — отменить последнее изменение файла\n\
-- web_search {\"query\": \"...\"} — поиск в интернете\n\
-- web_fetch {\"url\": \"https://...\"} — прочитать страницу\n\
-Владелец может подтверждать вызовы вручную. Если задача большая: сначала напиши короткий план, затем выполняй по одному шагу. Перед правкой прочитай файл, после правки проверь результат (сборка или тесты), при ошибке исправь. Когда всё готово, дай итог без вызова инструментов.");
-        if !project_dir.trim().is_empty() {
-            t.push_str(&format!("\nРабочая папка проекта: {}", project_dir.trim()));
-        }
-        t.push_str("\n- remember {\"text\": \"...\"} — сохранить заметку о проекте на будущее");
->>>>>>> a799be2796a63bad1809bf5841a6294914183a54
         t.push_str(agent::RULES);
         if !s.agent_rules.trim().is_empty() {
             t.push_str(&format!("\n\nДополнительные правила владельца:\n{}", s.agent_rules.trim()));
@@ -1952,11 +1849,7 @@ fn run_chat(
     if CANCEL.load(Ordering::SeqCst) { return Ok(()); }
 
     // Короткий внутренний план — его видно в панели «ход мысли».
-<<<<<<< HEAD
     if think && !tools && !s.use_api && last_user.chars().count() >= 15 {
-=======
-    if think && !s.use_api && last_user.chars().count() >= 15 {
->>>>>>> a799be2796a63bad1809bf5841a6294914183a54
         step("Размышляю: что просит владелец и как лучше ответить");
         let mut tmsgs = msgs.clone();
         tmsgs.push(msg("system", "Прежде чем отвечать, коротко подумай вслух: что именно просит владелец, что из контекста важно, какой план ответа (3–5 коротких пунктов). Пиши только размышление, но не сам ответ."));
@@ -1972,10 +1865,7 @@ fn run_chat(
 
     let temp = if mode == "code" || tools { 0.4 } else { 0.7 };
     const MAX_STEPS: usize = 40;
-<<<<<<< HEAD
     let mut failures = 0;
-=======
->>>>>>> a799be2796a63bad1809bf5841a6294914183a54
     for round in 0..MAX_STEPS {
         if CANCEL.load(Ordering::SeqCst) { break; }
         phase("answering");
@@ -1990,11 +1880,7 @@ fn run_chat(
         } else { with_engine(|e| {
             // Страховка: на длинных циклах с инструментами подрезаем историю без пересказа.
             let _ = fit_msgs(&e.model, &mut msgs, limit);
-<<<<<<< HEAD
             generate_cached(e, &build_prompt(&msgs), n_ctx, th, if tools { 2048 } else { 1024 }, temp, stop, |t| {
-=======
-            generate_cached(e, &build_prompt(&msgs), n_ctx, th, 1024, temp, stop, |t| {
->>>>>>> a799be2796a63bad1809bf5841a6294914183a54
                 let _ = ch.send(ChatEvent::Token(t.to_string()));
             })
         })? };
@@ -2049,14 +1935,11 @@ fn run_chat(
         let _ = ch.send(ChatEvent::Token(format!("\n<tool_response>\n{}\n</tool_response>\n", truncate_chars(&result, 3000))));
         msgs.push(msg("assistant", text));
         msgs.push(msg("user", format!("<tool_response>\n{}\n</tool_response>\nНапоминание, задача владельца: {}", truncate_chars(&result, 6000), truncate_chars(&last_user, 600))));
-<<<<<<< HEAD
         failures = if result.starts_with("Ошибка") || result.starts_with("Не удалось") { failures + 1 } else { 0 };
         if failures >= 4 {
             let _ = ch.send(ChatEvent::Notice("4 ошибки подряд — останавливаюсь. Уточни задачу или проверь папку проекта.".into()));
             break;
         }
-=======
->>>>>>> a799be2796a63bad1809bf5841a6294914183a54
         if round + 1 == MAX_STEPS {
             let _ = ch.send(ChatEvent::Notice("Достигнут предел в 40 шагов. Напиши «продолжай».".into()));
         }
