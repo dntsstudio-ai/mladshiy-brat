@@ -221,3 +221,32 @@ pub fn interject(text: String) {
 pub fn take_inbox() -> Vec<String> {
     INBOX.lock().map(|mut v| std::mem::take(&mut *v)).unwrap_or_default()
 }
+
+pub const SITE_FILES: [(&str, &str); 3] = [
+    ("index.html", "Полная HTML-страница: шапка, о компании, услуги, контакты. Подключи style.css и script.js. До 80 строк."),
+    ("style.css", "Современный адаптивный стиль для этой разметки. До 100 строк."),
+    ("script.js", "Короткий скрипт: плавная прокрутка по меню. До 30 строк."),
+];
+
+/// Новый сайт: просят сделать, о сайте шла речь, а index.html в папке ещё нет.
+pub fn wants_new_site(last: &str, history: &str, project: &str) -> bool {
+    let last = last.to_lowercase();
+    let verb = ["сдела", "созда", "придума", "oluştur", "yap", "create", "make"].iter().any(|k| last.contains(k));
+    let site = ["сайт", "site", "лендинг"].iter().any(|k| history.to_lowercase().contains(k));
+    verb && site && !Path::new(project).join("index.html").exists()
+}
+
+/// Подключает css и js, если модель забыла это сделать.
+pub fn link_assets(html: String) -> String {
+    let mut h = html;
+    for (name, tag, before) in [("style.css", "<link rel=\"stylesheet\" href=\"style.css\">", "</head>"),
+                                ("script.js", "<script src=\"script.js\"></script>", "</body>")] {
+        if !h.contains(name) {
+            match h.find(before) {
+                Some(i) => h.insert_str(i, &format!("{tag}\n")),
+                None => h.push_str(tag),
+            }
+        }
+    }
+    h
+}

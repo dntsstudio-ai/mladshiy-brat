@@ -1117,6 +1117,10 @@ fn generate(
     stop_after: Option<&str>,
     on_text: impl FnMut(&str),
 ) -> Result<String, String> {
+    // Два контекста сразу не помещаются в небольшую видеопамять: кэш освобождаем.
+    if let Ok(mut g) = engine.cache.lock() {
+        *g = None;
+    }
     let model: &LlamaModel = &engine.model;
     guard_set();
     let mut ctx = model
@@ -1762,9 +1766,8 @@ fn run_chat(
         ensure_model_loaded(&s.model, s.gpu_layers)?;
     }
 
-    let mut n_ctx = s.n_ctx.clamp(2048, 32768);
+    let n_ctx = s.n_ctx.clamp(2048, 32768);
     // Стандартные 8192 для агента малы. 4096 не трогаем: так программа спасается после аварии.
-    if tools && n_ctx == 8192 { n_ctx = 16384; }
     let th = threads();
     let last_user = messages.iter().rev().find(|m| m.role == "user").map(|m| m.content.clone()).unwrap_or_default();
 
@@ -1889,7 +1892,53 @@ fn run_chat(
     if tools && !s.use_api && n_ctx < 8192 {
         step("Окно контекста меньше 8192 — агент может забывать задачу. Увеличь в Настройках.");
     }
-    for round in 0..MAX_STEPS {
+    let history = msgs.iter().filter(|m| m.role == "user").map(|m| m.content.as_str()).collect::<Vec<_>>().join("\n");
+    let site = tools && agent::wants_new_site(&last_user, &history, &project_dir);
+    if site && project_dir.trim().is_empty() {
+        let _ = ch.send(ChatEvent::Token("Сначала укажи папку проекта в поле над чатом, потом повтори просьбу.".into()));
+    } else if site {
+        let mut report = Vec::new();
+        let mut html = String::new();
+        for (name, about) in agent::SITE_FILES {
+            if CANCEL.load(Ordering::SeqCst) { break; }
+            step(&format!("Пишу файл {name}"));
+            let ask = vec![
+                msg("system", "Ты веб-разработчик. Выводи ТОЛЬКО содержимое одного файла в блоке ```. Без вопросов и объяснений. Дизайн выбирай сам, тексты настоящие, на языке просьбы."),
+                msg("user", format!("Просьба: {}\n\nФайл: {name}. {about}\n{}", truncate_chars(&history, 1200), truncate_chars(&html, 2500))),
+            ];
+            let reply = if s.use_api {
+                api_generate(&s, &ask, false, |_| {})?
+            } else {
+                with_engine(|e| generate_cached(e, &build_prompt(&ask), n_ctx, th, 2048, 0.4, None, |_| {}))?
+            };
+            if CANCEL.load(Ordering::SeqCst) { break; }
+            let mut content = toolproto::file_body(&reply);
+            if name == "index.html" {
+                if !content.contains("</") {
+                    report.push("index.html: модель не выдала HTML, файл не создан".to_string());
+                    break;
+                }
+                content = agent::link_assets(content);
+                html = format!("Разметка index.html:\n{content}");
+            }
+            let args = json!({ "path": name, "content": content });
+            let target = resolve_path(name, &project_dir);
+            let allowed = (agent::ALLOW_FILES.load(Ordering::SeqCst) && agent::is_project_file_op("write_file", name, &project_dir))
+                || ask_permission(&ch, "Создать файл", &format!("{}\n\n{}", target.display(), truncate_chars(&content, 3000)));
+            if !allowed {
+                report.push(format!("{name}: ты не разрешил запись"));
+                continue;
+            }
+            match run_tool("write_file", &args, &project_dir) {
+                Ok(_) => report.push(format!("Создан {}", target.display())),
+                Err(e) => report.push(format!("{name}: {e}")),
+            }
+        }
+        let _ = ch.send(ChatEvent::Token(report.join("\n")));
+    }
+
+    let steps = if site { 0 } else { MAX_STEPS };
+    for round in 0..steps {
         if CANCEL.load(Ordering::SeqCst) { break; }
         phase("answering");
         step(if round == 0 { "Пишу ответ" } else { "Продолжаю ответ с учётом результата инструмента" });
@@ -1955,7 +2004,7 @@ fn run_chat(
             let reply = if s.use_api {
                 api_generate(&s, &ask, false, |_| {})?
             } else {
-                with_engine(|e| generate(e, &build_prompt(&ask), n_ctx.min(8192), th, 3072, 0.4, None, |_| {}))?
+                with_engine(|e| generate_cached(e, &build_prompt(&ask), n_ctx, th, 2048, 0.4, None, |_| {}))?
             };
             if CANCEL.load(Ordering::SeqCst) { break; }
             args = json!({ "path": path, "content": toolproto::file_body(&reply) });
