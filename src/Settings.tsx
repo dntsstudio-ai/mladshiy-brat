@@ -21,6 +21,7 @@ export default function SettingsView({
   build: BuildInfo | null;
 }) {
   const [s, setS] = useState(settings);
+  const [sec, setSec] = useState(0);
   const [msg, setMsg] = useState("");
   const [pin, setPin] = useState("");
   const [preset, setPreset] = useState(0);
@@ -85,6 +86,16 @@ export default function SettingsView({
         <div className="bar-right"><span className="muted">{msg}</span><button className="primary" onClick={() => save()}>Сохранить</button></div>
       </header>
 
+      <div className="subtabs">
+        {["Владелец", "Модель по API", "Модель и скорость", "Характер", "Хранилище"].map((n, i) => <button key={n} className={sec === i ? "primary" : "ghost"} onClick={() => setSec(i)}>{n}</button>)}
+      </div>
+
+      {sec === 0 && <>
+      <div className="form wide">
+        <label className="check">
+          <input type="checkbox" checked={s.autoRead} onChange={(e) => { const next = { ...s, autoRead: e.target.checked }; setS(next); save(next); }} /> Агент: читать файлы внутри папки проекта без вопроса (запись и команды всегда с разрешения)
+        </label>
+      </div>
       <h3>Владелец</h3>
       <div className="form wide">
         <label>Как тебя зовут
@@ -100,7 +111,36 @@ export default function SettingsView({
           {settings.pinHash && <button className="ghost danger" onClick={() => save({ ...s, pinHash: "" })}>Убрать PIN</button>}
         </div>
       </div>
-
+      </>}
+      {sec === 1 && <>
+      <h3>Модель по API</h3>
+      <div className="form wide">
+        <label className="check">
+          <input type="checkbox" checked={s.useApi} onChange={(e) => setS({ ...s, useApi: e.target.checked })} /> Отвечать через API вместо локальной модели
+        </label>
+        <label>Сервис
+          <select value="" onChange={(e) => e.target.value && setS({ ...s, apiUrl: e.target.value })}>
+            <option value="">Выбрать готовый адрес…</option>
+            <option value="http://127.0.0.1:11434/v1">Ollama (на этом ПК)</option>
+            <option value="http://127.0.0.1:1234/v1">LM Studio (на этом ПК)</option>
+            <option value="https://openrouter.ai/api/v1">OpenRouter</option>
+            <option value="https://api.openai.com/v1">OpenAI</option>
+          </select>
+        </label>
+        <label>Адрес API
+          <input value={s.apiUrl} placeholder="https://…/v1" onChange={(e) => setS({ ...s, apiUrl: e.target.value })} />
+        </label>
+        <label>Ключ (для локального сервера не нужен)
+          <input type="password" value={s.apiKey} onChange={(e) => setS({ ...s, apiKey: e.target.value })} />
+        </label>
+        <label>Название модели
+          <input value={s.apiModel} onChange={(e) => setS({ ...s, apiModel: e.target.value })} />
+        </label>
+        <p className="muted">В этом режиме переписка, уроки, фрагменты знаний и результаты инструментов отправляются на указанный сервер. Ключ хранится в settings.json без шифрования.</p>
+        <button className="primary" onClick={() => save()}>Сохранить API</button>
+      </div>
+      </>}
+      {sec === 2 && <>
       <h3>Модель и скорость</h3>
       <div className="form wide">
         <div className="status inline"><i className={engineStatus.includes("загружена в память") ? "dot ok" : "dot bad"} />{engineStatus}</div>
@@ -115,9 +155,18 @@ export default function SettingsView({
           </select>
         </label>
         <div className="grid2">
-          <label>Слоёв на видеокарте (99 = все, 0 = только процессор)
-            <input type="number" min={0} max={99} value={s.gpuLayers} onChange={(e) => setS({ ...s, gpuLayers: Math.max(0, Number(e.target.value) || 0) })} />
-          </label>
+          <div>
+            <label className="check">
+              <input type="checkbox" checked={s.gpuLayers > 0} onChange={(e) => setS({ ...s, gpuLayers: e.target.checked ? 99 : 0 })} />
+              Использовать видеокарту
+            </label>
+            {s.gpuLayers > 0 && (
+              <label>Слоёв на видеокарте (99 = подобрать автоматически)
+                <input type="number" min={1} max={99} value={s.gpuLayers} onChange={(e) => setS({ ...s, gpuLayers: Math.min(99, Math.max(1, Number(e.target.value) || 1)) })} />
+              </label>
+            )}
+            {s.gpuLayers === 0 && <small className="muted">Модель считается только на процессоре: медленнее, но без риска сбоев видеодрайвера.</small>}
+          </div>
           <label>Окно контекста (память чата)
             <select value={s.nCtx} onChange={(e) => setS({ ...s, nCtx: Number(e.target.value) })}>
               <option value={4096}>4096 — экономно</option>
@@ -147,14 +196,22 @@ export default function SettingsView({
         </div>
         <span className="muted">{prog}</span>
       </div>
-
+      </>}
+      {sec === 3 && <>
+      <div className="form wide">
+        <label>Правила для агента (свои, по одному в строке)
+          <textarea rows={6} value={s.agentRules} placeholder="Например: после изменения кода запускай npm test" onChange={(e) => setS({ ...s, agentRules: e.target.value })} />
+        </label>
+        <button className="primary" onClick={() => save()}>Сохранить правила</button>
+      </div>
       <h3>Характер</h3>
       <div className="form wide">
         <label>Базовые инструкции
           <textarea rows={5} value={s.systemPrompt} onChange={(e) => setS({ ...s, systemPrompt: e.target.value })} />
         </label>
       </div>
-
+      </>}
+      {sec === 4 && <>
       <h3>Хранилище</h3>
       <div className="form wide">
         <label>Папка хранения (модели, чаты, знания, уроки) — например D:\MladshiyBrat
@@ -162,6 +219,7 @@ export default function SettingsView({
         </label>
         <small className="muted">Чаты лежат в подпапке chats как обычные .json-файлы. При смене папки перенеси каталоги chats, knowledge, lessons и models вручную.</small>
       </div>
+      </>}
     </div>
   );
 }

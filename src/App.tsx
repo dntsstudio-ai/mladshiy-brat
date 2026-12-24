@@ -1,3 +1,4 @@
+import Codex from "./Codex";
 import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { BuildInfo, LocalModel, Settings, hashPin } from "./api";
@@ -5,12 +6,12 @@ import { Icon } from "./ui";
 import ChatView from "./ChatView";
 import Knowledge from "./Knowledge";
 import Learn from "./Learn";
+import Draw from "./Draw";
 import SettingsView from "./Settings";
 
-type Tab = "chat" | "code" | "knowledge" | "learn" | "settings";
+type Tab = "chat" | "code" | "knowledge" | "learn" | "draw" | "codex" | "settings";
 
 const SOON = [
-  { icon: "image", title: "Рисование", sub: "Stable Diffusion" },
   { icon: "film", title: "Видео и монтаж", sub: "ffmpeg + модели" },
 ];
 
@@ -52,6 +53,7 @@ export default function App() {
   const [engineStatus, setEngineStatus] = useState("Проверка локального движка…");
   const [build, setBuild] = useState<BuildInfo | null>(null);
   const [unlocked, setUnlocked] = useState(false);
+  const [crash, setCrash] = useState("");
 
   const refresh = useCallback(async () => {
     try {
@@ -65,6 +67,7 @@ export default function App() {
 
   useEffect(() => {
     invoke<Settings>("get_settings").then(setSettings);
+    invoke<string>("crash_note").then(setCrash).catch(() => undefined);
     invoke<BuildInfo>("build_info").then(setBuild).catch(() => undefined);
     refresh();
   }, [refresh]);
@@ -99,8 +102,10 @@ export default function App() {
         </div>
         {nav("chat", "chat", "Чат")}
         {nav("code", "code", "Программирование")}
+        {nav("codex", "code", "Codex")}
         {nav("knowledge", "book", "Знания")}
         {nav("learn", "brain", "Обучение")}
+        {nav("draw", "image", "Рисование")}
         {nav("settings", "settings", "Настройки")}
         <div className="soon-title">Скоро</div>
         {SOON.map((s) => (
@@ -119,10 +124,18 @@ export default function App() {
         </div>
       </aside>
       <main className="main">
+        {crash && (
+          <div className="crashbar">
+            <span>{crash}</span>
+            <button className="mini" onClick={() => setCrash("")}>Понятно</button>
+          </div>
+        )}
         {/* Чаты не размонтируются при смене вкладки: генерация и черновики не теряются. */}
         <ChatView mode="chat" active={tab === "chat"} settings={settings} models={models} setModel={pick} />
         <ChatView mode="code" active={tab === "code"} settings={settings} models={models} setModel={pick} />
+        <Codex active={tab === "codex"} />
         {tab === "knowledge" && <Knowledge />}
+        {tab === "draw" && <Draw />}
         {tab === "learn" && <Learn settings={settings} onSave={save} />}
         {tab === "settings" && (
           <SettingsView settings={settings} onSave={save} engineStatus={engineStatus} models={models} refresh={refresh} build={build} />

@@ -1,6 +1,6 @@
 [package]
 name = "mladshiy-brat"
-version = "0.3.0"
+version = "0.11.0"
 description = "Локальный ИИ-помощник"
 edition = "2021"
 
@@ -31,4 +31,9 @@ llama-cpp-2 = { version = "0.1.161", features = ["sampler"] }
 [profile.release]
 opt-level = "s"
 lto = true
+codegen-units = 1
 strip = true
+
+# Движок модели оптимизируется по скорости, остальное приложение — по размеру.
+[profile.release.package.llama-cpp-sys-2]
+opt-level = 3

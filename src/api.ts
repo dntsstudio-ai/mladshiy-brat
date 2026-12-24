@@ -10,6 +10,12 @@ export type Settings = {
   teacherUrl: string;
   teacherKey: string;
   teacherModel: string;
+  useApi: boolean;
+  apiUrl: string;
+  apiKey: string;
+  apiModel: string;
+  autoRead: boolean;
+  agentRules: string;
 };
 
 export type LocalModel = { name: string; path: string; bytes: number };
@@ -109,3 +115,11 @@ export async function hashPin(pin: string): Promise<string> {
   }
   return cyrb53(text);
 }
+
+export type DownloadEv = { status: string; percent: number | null };
+export type SdStatus = { engine: boolean; models: LocalModel[] };
+export type ImageMeta = { id: string; prompt: string; seed: number; ts: number };
+export type DrawEv =
+  | { event: "status"; data: string }
+  | { event: "progress"; data: { step: number; total: number } }
+  | { event: "prompt"; data: string };

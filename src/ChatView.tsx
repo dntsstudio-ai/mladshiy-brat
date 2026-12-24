@@ -165,7 +165,7 @@ export default function ChatView({
   const [busy, setBusy] = useState(false);
   const [phase, setPhase] = useState<Phase>("idle");
   const [mem, setMem] = useState(true);
-  const [tools, setTools] = useState(() => loadFlag(`tools-${mode}`, mode === "code"));
+  const [tools, setTools] = useState(() => loadFlag(`tools2-${mode}`, true));
   const [think, setThink] = useState(() => loadFlag("think", true));
   const [approval, setApproval] = useState<Approval | null>(null);
   const [fix, setFix] = useState<{ idx: number; text: string } | null>(null);
@@ -428,7 +428,7 @@ export default function ChatView({
     }
   }
 
-  const modelOk = !!settings.model && models.some((m) => m.path === settings.model);
+  const modelOk = settings.useApi || (!!settings.model && models.some((m) => m.path === settings.model));
 
   return (
     <div className="chatpage" style={{ display: active ? "flex" : "none" }}>
@@ -469,7 +469,7 @@ export default function ChatView({
               <input type="checkbox" checked={think} onChange={(e) => { setThink(e.target.checked); saveFlag("think", e.target.checked); }} /> Размышлять
             </label>
             <label className="check" title="Разрешить просить доступ к файлам, командам и интернету. Каждое действие — только с твоего разрешения.">
-              <input type="checkbox" checked={tools} onChange={(e) => { setTools(e.target.checked); saveFlag(`tools-${mode}`, e.target.checked); }} /> Доступ к ПК и сети
+              <input type="checkbox" checked={tools} onChange={(e) => { setTools(e.target.checked); saveFlag(`tools2-${mode}`, e.target.checked); }} /> Доступ к ПК и сети
             </label>
             <select value={settings.model} onChange={(e) => setModel(e.target.value)} disabled={busy}>
               <option value="">Выбрать модель</option>
@@ -478,7 +478,7 @@ export default function ChatView({
           </div>
         </header>
 
-        {mode === "code" && chat && (
+        {tools && chat && (
           <div className="projectbar">
             <span>Папка проекта</span>
             <input
