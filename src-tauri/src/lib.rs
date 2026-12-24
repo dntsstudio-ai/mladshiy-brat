@@ -1781,7 +1781,7 @@ fn run_chat(
     let mut used: Vec<String> = Vec::new();
     // Когда просят что-то СДЕЛАТЬ, примеры-разговоры и документы сбивают агента и съедают контекст.
     let low = last_user.to_lowercase();
-    let action = tools && ["сдела", "созда", "напиши", "исправ", "измени", "запусти", "добав", "yap", "oluştur", "create"].iter().any(|k| low.contains(k));
+    let action = tools && ["сдела", "созда", "напиши", "исправ", "измени", "запусти", "добав", "yap", "oluştur", "create", "файл", "сайт"].iter().any(|k| low.contains(k));
     if action {
         step("Это задача на действие: уроки и знания не подмешиваю");
     }
@@ -1885,6 +1885,7 @@ fn run_chat(
     let mut done_log: Vec<String> = Vec::new();
     let mut written: Vec<PathBuf> = Vec::new();
     let mut checked = false;
+    agent::take_inbox();
     if tools && !s.use_api && n_ctx < 8192 {
         step("Окно контекста меньше 8192 — агент может забывать задачу. Увеличь в Настройках.");
     }
@@ -1932,13 +1933,33 @@ fn run_chat(
             continue;
         };
 
-        let (name, args) = match serde_json::from_str::<Value>(&inner) {
+        let (mut name, mut args) = match serde_json::from_str::<Value>(&inner) {
             Ok(v) => (
                 v["name"].as_str().unwrap_or("").to_string(),
                 v.get("arguments").cloned().or_else(|| v.get("parameters").cloned()).unwrap_or(Value::Null),
             ),
             Err(_) => (String::new(), Value::Null),
         };
+        if let Some(path) = toolproto::broken_write_path(&inner).filter(|_| name.is_empty()) {
+            name = "write_file".into();
+            args = json!({ "path": path });
+        }
+        // Содержимое файла пишется отдельным обычным ответом: маленькой модели не нужно экранировать его в JSON.
+        if name == "write_file" && args["path"].is_string() {
+            let path = args["path"].as_str().unwrap_or("").to_string();
+            step(&format!("Пишу содержимое файла: {path}"));
+            let ask = vec![
+                msg("system", "Ты веб-разработчик и программист. Выводи ТОЛЬКО полное содержимое одного файла в одном блоке ```. Без объяснений и заглушек. HTML подключает style.css и script.js."),
+                msg("user", format!("Задача: {}\nУже созданы: {}\nНапиши файл {path}.", truncate_chars(&last_user, 1500), done_log.join("; "))),
+            ];
+            let reply = if s.use_api {
+                api_generate(&s, &ask, false, |_| {})?
+            } else {
+                with_engine(|e| generate(e, &build_prompt(&ask), n_ctx.min(8192), th, 3072, 0.4, None, |_| {}))?
+            };
+            if CANCEL.load(Ordering::SeqCst) { break; }
+            args = json!({ "path": path, "content": toolproto::file_body(&reply) });
+        }
         let result = if name.is_empty() {
             step("Вызов инструмента в неверном формате");
             "Ошибка: неверный JSON вызова. Формат: {\"name\": \"...\", \"arguments\": {...}}".to_string()
@@ -1984,6 +2005,10 @@ fn run_chat(
         if failures >= 4 {
             let _ = ch.send(ChatEvent::Notice("4 ошибки подряд — останавливаюсь. Уточни задачу или проверь папку проекта.".into()));
             break;
+        }
+        for extra_text in agent::take_inbox() {
+            step("Получил дополнение к задаче — учитываю");
+            msgs.push(msg("user", format!("Дополнение владельца к текущей задаче (новее прежних указаний): {extra_text}")));
         }
         if round + 1 == MAX_STEPS {
             let _ = ch.send(ChatEvent::Notice("Достигнут предел в 40 шагов. Напиши «продолжай».".into()));
@@ -2466,6 +2491,7 @@ pub fn run() {
             codex::codex_stop,
             codex::codex_config,
             skills::open_skills,
+            agent::interject,
             skills::profile_transfer,
             agent::allow_files,
             get_settings,

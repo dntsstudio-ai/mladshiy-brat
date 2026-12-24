@@ -207,3 +207,17 @@ pub fn web_check(written: &[PathBuf]) -> Option<String> {
     }
     (!problems.is_empty()).then(|| format!("Проверка перед завершением нашла проблемы: {}. Исправь инструментами (перепиши файл целиком).", problems.join("; ")))
 }
+
+static INBOX: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Сообщение, отправленное пока агент работает: он прочтёт его после текущего шага.
+#[tauri::command]
+pub fn interject(text: String) {
+    if let Ok(mut v) = INBOX.lock() {
+        v.push(text);
+    }
+}
+
+pub fn take_inbox() -> Vec<String> {
+    INBOX.lock().map(|mut v| std::mem::take(&mut *v)).unwrap_or_default()
+}

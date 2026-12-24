@@ -6,7 +6,7 @@ use std::path::Path;
 const TOOLS: &[(&str, &str, &[&str])] = &[
     ("list_dir", "Показать файлы в папке (path может быть \".\")", &["path"]),
     ("read_file", "Прочитать текстовый файл", &["path"]),
-    ("write_file", "Создать файл или перезаписать целиком", &["path", "content"]),
+    ("write_file", "Создать или перезаписать файл. Передай ТОЛЬКО path: содержимое попросят отдельно", &["path"]),
     ("edit_file", "Заменить один точный фрагмент файла", &["path", "old", "new"]),
     ("search_files", "Найти строку во всех файлах проекта", &["query"]),
     ("run_command", "Выполнить команду Windows (сборка, тесты)", &["command"]),
@@ -68,4 +68,26 @@ pub fn validate(name: &str, args: &Value, project: &str) -> Result<(), String> {
         return Err("Ошибка: не выбрана папка проекта. Попроси владельца указать её над чатом.".into());
     }
     Ok(())
+}
+
+/// Путь из вызова write_file, даже если модель испортила JSON большим содержимым.
+pub fn broken_write_path(raw: &str) -> Option<String> {
+    if !raw.contains("write_file") {
+        return None;
+    }
+    let rest = raw.split_once("\"path\"")?.1.split_once(':')?.1.trim_start().strip_prefix('"')?;
+    let path = rest.split('"').next()?.replace("\\\\", "\\");
+    (!path.is_empty() && !path.contains('\n')).then_some(path)
+}
+
+/// Содержимое файла из ответа: берём блок ``` если он есть, иначе весь текст.
+pub fn file_body(reply: &str) -> String {
+    let body = match reply.split_once("```") {
+        Some((_, rest)) => {
+            let rest = rest.split_once('\n').map(|x| x.1).unwrap_or("");
+            rest.rsplit_once("```").map(|x| x.0).unwrap_or(rest)
+        }
+        None => reply,
+    };
+    format!("{}\n", body.trim())
 }

@@ -512,6 +512,18 @@ export default function ChatView({
           </div>
         </header>
 
+        {busy && tools && (
+          <div className="projectbar">
+            <span>Дополнить задачу</span>
+            <input placeholder="Например: добавь цены (Enter)" onKeyDown={(e) => {
+              const text = e.currentTarget.value.trim();
+              if (e.key !== "Enter" || !text) return;
+              e.currentTarget.value = "";
+              invoke("interject", { text }).then(() => say("Принято: учту после текущего шага")).catch((x) => say(String(x)));
+            }} />
+          </div>
+        )}
+
         {tools && chat && (
           <div className="projectbar">
             <span>Папка проекта</span>
