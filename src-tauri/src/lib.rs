@@ -136,6 +136,14 @@ struct Settings {
     teacher_key: String,
     #[serde(default)]
     teacher_model: String,
+    #[serde(default)]
+    use_api: bool,
+    #[serde(default)]
+    api_url: String,
+    #[serde(default)]
+    api_key: String,
+    #[serde(default)]
+    api_model: String,
 }
 
 fn settings_path(app: &AppHandle) -> Result<PathBuf, String> {
@@ -169,6 +177,10 @@ fn load_settings(app: &AppHandle) -> Settings {
         teacher_url: String::new(),
         teacher_key: String::new(),
         teacher_model: String::new(),
+        use_api: false,
+        api_url: String::new(),
+        api_key: String::new(),
+        api_model: String::new(),
     }
 }
 
@@ -1262,7 +1274,7 @@ async fn suggest_title(app: AppHandle, text: String) -> Result<String, String> {
             let t: String = first_line.chars().take(40).collect();
             if t.is_empty() { "Новый чат".to_string() } else { t }
         };
-        if !PathBuf::from(&s.model).is_file() { return Ok(fallback); }
+        if s.use_api || !PathBuf::from(&s.model).is_file() { return Ok(fallback); }
         ensure_model_loaded(&s.model, s.gpu_layers)?;
         let msgs = vec![
             msg("system", "Ты придумываешь короткие названия для чатов."),
@@ -1557,6 +1569,87 @@ fn extract_tool_call(text: &str) -> Option<String> {
 
 // ───────────── Чат ─────────────
 
+/// Адрес API: https везде, http — только для сервера на этом же компьютере.
+fn api_endpoint(base: &str) -> Result<String, String> {
+    let full = format!("{}/chat/completions", base.trim().trim_end_matches('/'));
+    let u = reqwest::Url::parse(&full).map_err(|_| "Неверный адрес API".to_string())?;
+    let local = matches!(u.host_str(), Some("localhost") | Some("127.0.0.1"));
+    if u.scheme() == "https" || (u.scheme() == "http" && local) {
+        Ok(full)
+    } else {
+        Err("Нужен https:// (http:// разрешён только для localhost)".into())
+    }
+}
+
+/// Убирает самые старые сообщения (кроме системных), пока история не станет умеренной.
+fn trim_for_api(msgs: &mut Vec<Msg>) {
+    while msgs.iter().map(|m| m.content.len()).sum::<usize>() > 120_000 {
+        match msgs.iter().position(|m| m.role != "system") {
+            Some(i) if i + 1 < msgs.len() => { msgs.remove(i); }
+            _ => break,
+        }
+    }
+}
+
+/// Потоковый ответ от OpenAI-совместимого API. Вызывается из блокирующего потока.
+fn api_generate(s: &Settings, msgs: &[Msg], tools: bool, mut on_token: impl FnMut(&str)) -> Result<String, String> {
+    let url = api_endpoint(&s.api_url)?;
+    if s.api_model.trim().is_empty() {
+        return Err("Укажи название модели API в настройках".into());
+    }
+    // Многие серверы принимают только одно системное сообщение — объединяем.
+    let system = msgs.iter().filter(|m| m.role == "system").map(|m| m.content.as_str()).collect::<Vec<_>>().join("\n\n");
+    let mut list = vec![json!({"role": "system", "content": system})];
+    list.extend(msgs.iter().filter(|m| m.role != "system").map(|m| json!({"role": m.role, "content": m.content})));
+    let body = json!({"model": s.api_model.trim(), "messages": list, "stream": true});
+
+    tokio::runtime::Handle::current().block_on(async {
+        let client = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(20))
+            .read_timeout(Duration::from_secs(180))
+            .build()
+            .map_err(|e| e.to_string())?;
+        let mut req = client.post(&url).json(&body);
+        if !s.api_key.trim().is_empty() {
+            req = req.bearer_auth(s.api_key.trim());
+        }
+        let mut resp = req.send().await.map_err(|e| format!("Сеть: {e}"))?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            return Err(format!("API ответил HTTP {status}: {}", truncate_chars(&text, 400)));
+        }
+        let mut buf: Vec<u8> = Vec::new();
+        let mut out = String::new();
+        'stream: while let Some(chunk) = resp.chunk().await.map_err(|e| format!("Обрыв связи: {e}"))? {
+            if CANCEL.load(Ordering::SeqCst) { break; }
+            buf.extend_from_slice(&chunk);
+            while let Some(n) = buf.iter().position(|&b| b == b'\n') {
+                let line: Vec<u8> = buf.drain(..=n).collect();
+                let line = String::from_utf8_lossy(&line);
+                let Some(data) = line.trim().strip_prefix("data:") else { continue };
+                if data.trim() == "[DONE]" { break 'stream; }
+                let Ok(v) = serde_json::from_str::<Value>(data.trim()) else { continue };
+                if let Some(t) = v["choices"][0]["delta"]["content"].as_str() {
+                    out.push_str(t);
+                    on_token(t);
+                    // После вызова инструмента ждём его результат, дальше не читаем.
+                    if tools {
+                        if let Some(i) = out.find("</tool_call>") {
+                            out.truncate(i);
+                            break 'stream;
+                        }
+                    }
+                }
+            }
+        }
+        if out.is_empty() && !CANCEL.load(Ordering::SeqCst) {
+            return Err("API не прислал текста (проверь адрес и модель)".into());
+        }
+        Ok::<String, String>(out)
+    })
+}
+
 #[derive(Serialize, Clone)]
 #[serde(tag = "event", content = "data", rename_all = "camelCase")]
 enum ChatEvent {
@@ -1647,14 +1740,18 @@ fn run_chat(
     let step = |t: &str| { let _ = ch.send(ChatEvent::Step(t.to_string())); };
     let phase = |p: &str| { let _ = ch.send(ChatEvent::Phase(p.to_string())); };
 
-    if !PathBuf::from(&s.model).is_file() {
-        return Err("Сначала скачай GGUF-модель и выбери её в настройках".into());
+    if s.use_api {
+        step("Модель по API: переписка и подобранные фрагменты уходят на указанный сервер");
+    } else {
+        if !PathBuf::from(&s.model).is_file() {
+            return Err("Сначала скачай GGUF-модель и выбери её в настройках".into());
+        }
+        phase("loading");
+        if !is_loaded(&s.model, s.gpu_layers) {
+            step("Загружаю модель в память (в первый раз это дольше)");
+        }
+        ensure_model_loaded(&s.model, s.gpu_layers)?;
     }
-    phase("loading");
-    if !is_loaded(&s.model, s.gpu_layers) {
-        step("Загружаю модель в память (в первый раз это дольше)");
-    }
-    ensure_model_loaded(&s.model, s.gpu_layers)?;
 
     let n_ctx = s.n_ctx.clamp(2048, 32768);
     let th = threads();
@@ -1721,7 +1818,12 @@ fn run_chat(
     // Помещается ли история в контекст? Если нет — сжимаем старое в краткое содержание.
     phase("thinking");
     let limit = (n_ctx as usize).saturating_sub(1024 + 400);
-    let dropped = with_engine(|e| Ok(fit_msgs(&e.model, &mut msgs, limit)))?;
+    let dropped = if s.use_api {
+        trim_for_api(&mut msgs);
+        Vec::new()
+    } else {
+        with_engine(|e| Ok(fit_msgs(&e.model, &mut msgs, limit)))?
+    };
     if !dropped.is_empty() {
         step(&format!("История длиннее контекста — сжимаю {} старых сообщ. в краткое содержание", dropped.len()));
         let new_sum = with_engine(|e| summarize(e, &summary, &dropped, n_ctx, th))?;
@@ -1739,7 +1841,7 @@ fn run_chat(
     if CANCEL.load(Ordering::SeqCst) { return Ok(()); }
 
     // Короткий внутренний план — его видно в панели «ход мысли».
-    if think && last_user.chars().count() >= 15 {
+    if think && !s.use_api && last_user.chars().count() >= 15 {
         step("Размышляю: что просит владелец и как лучше ответить");
         let mut tmsgs = msgs.clone();
         tmsgs.push(msg("system", "Прежде чем отвечать, коротко подумай вслух: что именно просит владелец, что из контекста важно, какой план ответа (3–5 коротких пунктов). Пиши только размышление, но не сам ответ."));
@@ -1759,14 +1861,19 @@ fn run_chat(
         phase("answering");
         step(if round == 0 { "Пишу ответ" } else { "Продолжаю ответ с учётом результата инструмента" });
         let stop = if tools { Some("</tool_call>") } else { None };
-        let text = with_engine(|e| {
+        let text = if s.use_api {
+            trim_for_api(&mut msgs);
+            api_generate(&s, &msgs, tools, |t| {
+                let _ = ch.send(ChatEvent::Token(t.to_string()));
+            })?
+        } else { with_engine(|e| {
             // Страховка: на длинных циклах с инструментами подрезаем историю без пересказа.
             let _ = fit_msgs(&e.model, &mut msgs, limit);
             generate_cached(e, &build_prompt(&msgs), n_ctx, th, 1024, temp, stop, |t| {
                 let _ = ch.send(ChatEvent::Token(t.to_string()));
             })
-        })?;
-        {
+        })? };
+        if !s.use_api {
             let (r, t) = (REUSED_TOKENS.load(Ordering::Relaxed), PROMPT_TOKENS.load(Ordering::Relaxed));
             if t > 0 {
                 step(&format!("Кэш контекста: из {t} токенов запроса переиспользовано {r}"));

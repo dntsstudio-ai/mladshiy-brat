@@ -428,7 +428,7 @@ export default function ChatView({
     }
   }
 
-  const modelOk = !!settings.model && models.some((m) => m.path === settings.model);
+  const modelOk = settings.useApi || (!!settings.model && models.some((m) => m.path === settings.model));
 
   return (
     <div className="chatpage" style={{ display: active ? "flex" : "none" }}>

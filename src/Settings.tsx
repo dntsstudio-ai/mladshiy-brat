@@ -101,6 +101,33 @@ export default function SettingsView({
         </div>
       </div>
 
+      <h3>Модель по API</h3>
+      <div className="form wide">
+        <label className="check">
+          <input type="checkbox" checked={s.useApi} onChange={(e) => setS({ ...s, useApi: e.target.checked })} /> Отвечать через API вместо локальной модели
+        </label>
+        <label>Сервис
+          <select value="" onChange={(e) => e.target.value && setS({ ...s, apiUrl: e.target.value })}>
+            <option value="">Выбрать готовый адрес…</option>
+            <option value="http://127.0.0.1:11434/v1">Ollama (на этом ПК)</option>
+            <option value="http://127.0.0.1:1234/v1">LM Studio (на этом ПК)</option>
+            <option value="https://openrouter.ai/api/v1">OpenRouter</option>
+            <option value="https://api.openai.com/v1">OpenAI</option>
+          </select>
+        </label>
+        <label>Адрес API
+          <input value={s.apiUrl} placeholder="https://…/v1" onChange={(e) => setS({ ...s, apiUrl: e.target.value })} />
+        </label>
+        <label>Ключ (для локального сервера не нужен)
+          <input type="password" value={s.apiKey} onChange={(e) => setS({ ...s, apiKey: e.target.value })} />
+        </label>
+        <label>Название модели
+          <input value={s.apiModel} onChange={(e) => setS({ ...s, apiModel: e.target.value })} />
+        </label>
+        <p className="muted">В этом режиме переписка, уроки, фрагменты знаний и результаты инструментов отправляются на указанный сервер. Ключ хранится в settings.json без шифрования.</p>
+        <button className="primary" onClick={() => save()}>Сохранить API</button>
+      </div>
+
       <h3>Модель и скорость</h3>
       <div className="form wide">
         <div className="status inline"><i className={engineStatus.includes("загружена в память") ? "dot ok" : "dot bad"} />{engineStatus}</div>

@@ -10,6 +10,10 @@ export type Settings = {
   teacherUrl: string;
   teacherKey: string;
   teacherModel: string;
+  useApi: boolean;
+  apiUrl: string;
+  apiKey: string;
+  apiModel: string;
 };
 
 export type LocalModel = { name: string; path: string; bytes: number };
