@@ -1,7 +1,8 @@
+import { createPortal } from "react-dom";
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import {
-  ChatData, ChatEvent, ChatMeta, LocalModel, Msg, Phase, Settings, fmtDate, loadFlag, saveFlag,
+  ChatData, ChatEvent, ChatMeta, LocalModel, Msg, Phase, Settings, loadFlag, saveFlag,
 } from "./api";
 import { Icon, Modal, Orb, PHASE_LABEL } from "./ui";
 
@@ -150,8 +151,9 @@ const MessageView = memo(function MessageView(props: {
 /* ───────────── Экран чата ───────────── */
 
 export default function ChatView({
-  mode, active, settings, models, setModel,
+  mode, active, settings, models, setModel, onOpen,
 }: {
+  onOpen: () => void;
   mode: "chat" | "code";
   active: boolean;
   settings: Settings;
@@ -171,6 +173,13 @@ export default function ChatView({
   const [fix, setFix] = useState<{ idx: number; text: string } | null>(null);
   const [toast, setToast] = useState("");
   const [delAsk, setDelAsk] = useState("");
+  const newRef = useRef(() => {});
+  newRef.current = () => { if (!busy) createChat(); };
+  useEffect(() => {
+    const f = () => newRef.current();
+    window.addEventListener("new-chat", f);
+    return () => window.removeEventListener("new-chat", f);
+  }, []);
   const [project, setProject] = useState("");
   const [newDir, setNewDir] = useState("");
   const [projects, setProjects] = useState<string[]>(() => {
@@ -441,14 +450,13 @@ export default function ChatView({
 
   return (
     <div className="chatpage" style={{ display: active ? "flex" : "none" }}>
-      <aside className="chats">
-        <button className="newchat" onClick={() => !busy && createChat()} disabled={busy}><Icon name="plus" />Новый чат</button>
+      {createPortal(<div className="side-chats" onClick={onOpen}>
         <div className="chat-list">
           <div className="muted pad">Проекты</div>
-          {["", ...projects].map((p) => (
-            <div key={p || "all"} className={`chat-item ${project === p ? "on" : ""}`} onClick={() => setProject(p)}>
-              <div className="ci-main" title={p}><div className="ci-title">{p ? p.split(/[\\/]/).filter(Boolean).pop() : "Все чаты"}</div></div>
-              {p && (delAsk === p
+          {projects.map((p) => (
+            <div key={p || "all"} className={`chat-item ${project === p ? "on" : ""}`} onClick={() => setProject(project === p ? "" : p)}>
+              <div className="ci-main" title={p}><div className="ci-title">📁 {p.split(/[\\/]/).filter(Boolean).pop()}</div></div>
+              {(delAsk === p
                 ? <button className="mini danger" onClick={(e) => { e.stopPropagation(); keepProjects(projects.filter((x) => x !== p)); setProject(""); }}>Убрать?</button>
                 : <button className="icon-btn" title="Убрать из списка (файлы останутся)" onClick={(e) => { e.stopPropagation(); setDelAsk(p); setTimeout(() => setDelAsk(""), 2500); }}><Icon name="trash" /></button>)}
             </div>
@@ -461,12 +469,11 @@ export default function ChatView({
               setProject(d);
               setNewDir("");
             }} />
-          <div className="muted pad">Последние чаты</div>
+          <div className="muted pad">Недавние</div>
           {metas.filter((c) => !project || c.projectDir === project).map((c) => (
             <div key={c.id} className={`chat-item ${chat?.id === c.id ? "on" : ""}`} onClick={() => !busy && openChat(c.id)}>
               <div className="ci-main">
                 <div className="ci-title">{c.title}</div>
-                <small>{fmtDate(c.updated)} · {c.count}</small>
               </div>
               {delAsk === c.id ? (
                 <button className="mini danger" onClick={(e) => { e.stopPropagation(); removeChat(c.id); }}>Удалить?</button>
@@ -477,7 +484,7 @@ export default function ChatView({
           ))}
           {metas.length === 0 && <div className="muted pad">Чатов пока нет</div>}
         </div>
-      </aside>
+      </div>, document.getElementById("side-slot") || document.body)}
 
       <section className="chat">
         <header className="bar">

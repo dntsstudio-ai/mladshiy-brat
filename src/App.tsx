@@ -98,13 +98,13 @@ export default function App() {
           <div className="logo" />
           <span>Младший брат</span>
         </div>
-        {nav("chat", "chat", "Чат")}
+        <button className="nav" onClick={() => { setTab("chat"); window.dispatchEvent(new Event("new-chat")); }}><Icon name="plus" />Новый чат</button>
         {nav("knowledge", "book", "Библиотека")}
-        {nav("learn", "brain", "Примеры и уроки")}
-        <button className="nav" onClick={() => invoke("open_skills")}><Icon name="book" />Навыки (папка)</button>
+        {nav("learn", "brain", "Обучение")}
+        <button className="nav" onClick={() => invoke("open_skills")}><Icon name="brain" />Плагины (навыки)</button>
         <button className="nav" onClick={() => setMore(!more)}><Icon name="plus" />Ещё</button>
         {more && <>{nav("codex", "code", "Codex")}{nav("draw", "image", "Рисование")}</>}
-        <div className="spacer" />
+        <div id="side-slot" />
         {nav("settings", "settings", "Настройки")}
         <div className="status">
           <i className={engineStatus.includes("загружена в память") ? "dot ok" : "dot bad"} />
@@ -119,7 +119,7 @@ export default function App() {
           </div>
         )}
         {/* Чаты не размонтируются при смене вкладки: генерация и черновики не теряются. */}
-        <ChatView mode="chat" active={tab === "chat"} settings={settings} models={models} setModel={pick} />
+        <ChatView onOpen={() => setTab("chat")} mode="chat" active={tab === "chat"} settings={settings} models={models} setModel={pick} />
         <Codex active={tab === "codex"} />
         {tab === "knowledge" && <Knowledge />}
         {tab === "draw" && <Draw />}

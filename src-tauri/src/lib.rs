@@ -1762,7 +1762,9 @@ fn run_chat(
         ensure_model_loaded(&s.model, s.gpu_layers)?;
     }
 
-    let n_ctx = s.n_ctx.clamp(2048, 32768);
+    let mut n_ctx = s.n_ctx.clamp(2048, 32768);
+    // Стандартные 8192 для агента малы. 4096 не трогаем: так программа спасается после аварии.
+    if tools && n_ctx == 8192 { n_ctx = 16384; }
     let th = threads();
     let last_user = messages.iter().rev().find(|m| m.role == "user").map(|m| m.content.clone()).unwrap_or_default();
 
@@ -1777,8 +1779,14 @@ fn run_chat(
     // (правила + история) остаётся неизменным, и его можно взять из кэша контекста.
     let mut extra: Vec<Msg> = Vec::new();
     let mut used: Vec<String> = Vec::new();
+    // Когда просят что-то СДЕЛАТЬ, примеры-разговоры и документы сбивают агента и съедают контекст.
+    let low = last_user.to_lowercase();
+    let action = tools && ["сдела", "созда", "напиши", "исправ", "измени", "запусти", "добав", "yap", "oluştur", "create"].iter().any(|k| low.contains(k));
+    if action {
+        step("Это задача на действие: уроки и знания не подмешиваю");
+    }
     let lessons = read_lessons(&s);
-    if !lessons.is_empty() && !last_user.is_empty() {
+    if !action && !lessons.is_empty() && !last_user.is_empty() {
         let texts: Vec<String> = lessons.iter().map(|l| format!("{} {}", l.instruction, l.response)).collect();
         let refs: Vec<&str> = texts.iter().map(|t| t.as_str()).collect();
         let idx = bm25_rank(&refs, &last_user, 3);
@@ -1797,7 +1805,7 @@ fn run_chat(
             extra.push(msg("system", format!("Уроки владельца — проверенные ответы на похожие вопросы. Опирайся на них:\n\n{body}")));
         }
     }
-    if use_memory && !last_user.is_empty() {
+    if use_memory && !action && !last_user.is_empty() {
         let docs = load_docs(&s).unwrap_or_default();
         if !docs.is_empty() {
             let hits = search_kb(&docs, &last_user, 4);
@@ -1908,6 +1916,13 @@ fn run_chat(
         }
         if !tools || CANCEL.load(Ordering::SeqCst) { break; }
         let Some(inner) = toolproto::extract(&text) else {
+            // Просили сделать, а модель только рассуждает: один раз требуем действие.
+            if action && round == 0 && !project_dir.trim().is_empty() {
+                step("Модель ответила без действия — прошу выполнить");
+                msgs.push(msg("assistant", text.clone()));
+                msgs.push(msg("user", "Не описывай и не спрашивай. Прямо сейчас вызови инструмент (например write_file) и выполни задачу в папке проекта.".to_string()));
+                continue;
+            }
             let problem = if checked { None } else { agent::web_check(&written) };
             let Some(problem) = problem else { break };
             checked = true;
@@ -2451,6 +2466,7 @@ pub fn run() {
             codex::codex_stop,
             codex::codex_config,
             skills::open_skills,
+            skills::profile_transfer,
             agent::allow_files,
             get_settings,
             save_settings,

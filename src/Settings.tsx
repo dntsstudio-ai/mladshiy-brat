@@ -22,6 +22,7 @@ export default function SettingsView({
 }) {
   const [s, setS] = useState(settings);
   const [sec, setSec] = useState(0);
+  const [moved, setMoved] = useState("");
   const [msg, setMsg] = useState("");
   const [pin, setPin] = useState("");
   const [preset, setPreset] = useState(0);
@@ -212,6 +213,12 @@ export default function SettingsView({
       </div>
       </>}
       {sec === 4 && <>
+      <div className="form wide">
+        <b>Перенос на другой компьютер (Документы\neil-profile.zip)</b>
+        <button className="ghost" onClick={() => invoke<string>("profile_transfer", { import: false }).then(setMoved).catch((e) => setMoved(String(e)))}>Экспорт: навыки, уроки, память, знания, чаты</button>
+        <button className="ghost danger" onClick={() => moved === "?" ? invoke<string>("profile_transfer", { import: true }).then(setMoved).catch((e) => setMoved(String(e))) : setMoved("?")}>{moved === "?" ? "Точно импортировать? Одноимённые файлы заменятся" : "Импорт из этого файла"}</button>
+        {moved !== "?" && <small className="muted">{moved}</small>}
+      </div>
       <h3>Хранилище</h3>
       <div className="form wide">
         <label>Папка хранения (модели, чаты, знания, уроки) — например D:\MladshiyBrat

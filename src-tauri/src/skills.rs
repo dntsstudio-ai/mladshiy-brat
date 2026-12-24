@@ -43,3 +43,28 @@ pub fn open_skills(app: tauri::AppHandle) -> Result<(), String> {
     std::process::Command::new("explorer").arg(dir).spawn().map_err(|e| e.to_string())?;
     Ok(())
 }
+
+const PROFILE: &[&str] = &["skills", "lessons", "agent-memory", "knowledge", "chats"];
+
+/// Перенос на другой компьютер: один zip в «Документах». Настройки и ключи не входят.
+#[tauri::command]
+pub fn profile_transfer(app: tauri::AppHandle, import: bool) -> Result<String, String> {
+    use tauri::Manager;
+    let data = crate::load_settings(&app).data_dir;
+    let zip = app.path().document_dir().map_err(|e| e.to_string())?.join("neil-profile.zip");
+    let mut c = std::process::Command::new("tar");
+    if import {
+        if !zip.is_file() {
+            return Err(format!("Нет файла {}", zip.display()));
+        }
+        c.arg("-xf").arg(&zip).arg("-C").arg(&data);
+    } else {
+        c.arg("-a").arg("-cf").arg(&zip).arg("-C").arg(&data);
+        c.args(PROFILE.iter().filter(|d| PathBuf::from(&data).join(d).is_dir()));
+    }
+    if c.status().map_err(|e| e.to_string())?.success() {
+        Ok(format!("Готово: {}", zip.display()))
+    } else {
+        Err("Не получилось (ошибка tar)".into())
+    }
+}
