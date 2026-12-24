@@ -1,7 +1,11 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "MladshiyBrat",
+<<<<<<< HEAD
   "version": "0.11.0",
+=======
+  "version": "0.10.0",
+>>>>>>> a799be2796a63bad1809bf5841a6294914183a54
   "identifier": "app.mladshiybrat.desktop",
   "build": {
     "beforeDevCommand": "npm run dev",
