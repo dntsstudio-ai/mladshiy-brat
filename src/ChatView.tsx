@@ -171,6 +171,15 @@ export default function ChatView({
   const [fix, setFix] = useState<{ idx: number; text: string } | null>(null);
   const [toast, setToast] = useState("");
   const [delAsk, setDelAsk] = useState("");
+  const [project, setProject] = useState("");
+  const [newDir, setNewDir] = useState("");
+  const [projects, setProjects] = useState<string[]>(() => {
+    try { return JSON.parse(localStorage.getItem("projects") || "[]"); } catch { return []; }
+  });
+  const keepProjects = (list: string[]) => {
+    setProjects(list);
+    try { localStorage.setItem("projects", JSON.stringify(list)); } catch { /* ignore */ }
+  };
 
   const chatRef = useRef<ChatData | null>(null);
   const msgsRef = useRef<Msg[]>([]);
@@ -221,12 +230,12 @@ export default function ChatView({
   }, []);
 
   const createChat = useCallback(async () => {
-    const c = await invoke<ChatData>("new_chat", { mode, projectDir: chatRef.current?.projectDir || "" });
+    const c = await invoke<ChatData>("new_chat", { mode, projectDir: project });
     setCurrent(c);
     msgsRef.current = [];
     setMsgs([]);
     await refreshList();
-  }, [mode, refreshList]);
+  }, [mode, refreshList, project]);
 
   // Первая загрузка: открываем самый свежий чат или создаём новый.
   useEffect(() => {
@@ -435,7 +444,25 @@ export default function ChatView({
       <aside className="chats">
         <button className="newchat" onClick={() => !busy && createChat()} disabled={busy}><Icon name="plus" />Новый чат</button>
         <div className="chat-list">
-          {metas.map((c) => (
+          <div className="muted pad">Проекты</div>
+          {["", ...projects].map((p) => (
+            <div key={p || "all"} className={`chat-item ${project === p ? "on" : ""}`} onClick={() => setProject(p)}>
+              <div className="ci-main" title={p}><div className="ci-title">{p ? p.split(/[\\/]/).filter(Boolean).pop() : "Все чаты"}</div></div>
+              {p && (delAsk === p
+                ? <button className="mini danger" onClick={(e) => { e.stopPropagation(); keepProjects(projects.filter((x) => x !== p)); setProject(""); }}>Убрать?</button>
+                : <button className="icon-btn" title="Убрать из списка (файлы останутся)" onClick={(e) => { e.stopPropagation(); setDelAsk(p); setTimeout(() => setDelAsk(""), 2500); }}><Icon name="trash" /></button>)}
+            </div>
+          ))}
+          <input value={newDir} placeholder="+ папка проекта, Enter" onChange={(e) => setNewDir(e.target.value)}
+            onKeyDown={(e) => {
+              const d = newDir.trim();
+              if (e.key !== "Enter" || !d) return;
+              if (!projects.includes(d)) keepProjects([...projects, d]);
+              setProject(d);
+              setNewDir("");
+            }} />
+          <div className="muted pad">Последние чаты</div>
+          {metas.filter((c) => !project || c.projectDir === project).map((c) => (
             <div key={c.id} className={`chat-item ${chat?.id === c.id ? "on" : ""}`} onClick={() => !busy && openChat(c.id)}>
               <div className="ci-main">
                 <div className="ci-title">{c.title}</div>
@@ -553,6 +580,7 @@ export default function ChatView({
           actions={
             <>
               <button className="ghost" onClick={() => answer(false)}>Отклонить</button>
+              <button className="ghost" onClick={async () => { await invoke("allow_files"); await answer(true); }}>Разрешить все файлы проекта (эта задача)</button>
               <button className="primary" onClick={() => answer(true)}>Разрешить один раз</button>
             </>
           }

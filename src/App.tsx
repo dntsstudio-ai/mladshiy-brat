@@ -11,9 +11,6 @@ import SettingsView from "./Settings";
 
 type Tab = "chat" | "code" | "knowledge" | "learn" | "draw" | "codex" | "settings";
 
-const SOON = [
-  { icon: "film", title: "Видео и монтаж", sub: "ffmpeg + модели" },
-];
 
 function Lock({ hash, onOk }: { hash: string; onOk: () => void }) {
   const [pin, setPin] = useState("");
@@ -81,6 +78,7 @@ export default function App() {
   if (!settings) return <div className="boot">Загрузка…</div>;
   if (settings.pinHash && !unlocked) return <Lock hash={settings.pinHash} onOk={() => setUnlocked(true)} />;
 
+  const [more, setMore] = useState(false);
   const nav = (t: Tab, icon: string, label: string) => (
     <button className={`nav ${tab === t ? "on" : ""}`} onClick={() => setTab(t)}><Icon name={icon} />{label}</button>
   );
@@ -101,23 +99,13 @@ export default function App() {
           <span>Младший брат</span>
         </div>
         {nav("chat", "chat", "Чат")}
-        {nav("code", "code", "Программирование")}
-        {nav("codex", "code", "Codex")}
-        {nav("knowledge", "book", "Знания")}
-        {nav("learn", "brain", "Обучение")}
-        {nav("draw", "image", "Рисование")}
-        {nav("settings", "settings", "Настройки")}
-        <div className="soon-title">Скоро</div>
-        {SOON.map((s) => (
-          <div className="soon" key={s.title}>
-            <Icon name={s.icon} />
-            <div>
-              <div>{s.title}</div>
-              <small>{s.sub}</small>
-            </div>
-          </div>
-        ))}
+        {nav("knowledge", "book", "Библиотека")}
+        {nav("learn", "brain", "Примеры и уроки")}
+        <button className="nav" onClick={() => invoke("open_skills")}><Icon name="book" />Навыки (папка)</button>
+        <button className="nav" onClick={() => setMore(!more)}><Icon name="plus" />Ещё</button>
+        {more && <>{nav("codex", "code", "Codex")}{nav("draw", "image", "Рисование")}</>}
         <div className="spacer" />
+        {nav("settings", "settings", "Настройки")}
         <div className="status">
           <i className={engineStatus.includes("загружена в память") ? "dot ok" : "dot bad"} />
           {engineStatus}
@@ -132,7 +120,6 @@ export default function App() {
         )}
         {/* Чаты не размонтируются при смене вкладки: генерация и черновики не теряются. */}
         <ChatView mode="chat" active={tab === "chat"} settings={settings} models={models} setModel={pick} />
-        <ChatView mode="code" active={tab === "code"} settings={settings} models={models} setModel={pick} />
         <Codex active={tab === "codex"} />
         {tab === "knowledge" && <Knowledge />}
         {tab === "draw" && <Draw />}

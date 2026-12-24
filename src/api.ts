@@ -43,7 +43,7 @@ export type ChatData = {
   messages: Msg[];
 };
 
-export type ChatMeta = { id: string; title: string; mode: string; updated: number; count: number };
+export type ChatMeta = { id: string; title: string; mode: string; updated: number; count: number; projectDir: string };
 
 export type Phase = "idle" | "loading" | "thinking" | "answering" | "waiting" | "tool";
 

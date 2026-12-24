@@ -119,7 +119,8 @@ pub const RULES: &str = "\n\nПРАВИЛА РАБОТЫ (соблюдай вс�
 6. Не говори «сделано», если инструмент этого не подтвердил.\n\
 7. Просят сделать — делай сразу инструментами. Не пиши план вместо работы и не вставляй код файла в ответ: создавай файл через write_file.\n\
 8. Обычные решения (дизайн, названия, структура) принимай сам и коротко сообщай выбор. Спрашивай только если без ответа нельзя или действие опасно. «Выбери сам» — больше не переспрашивай.\n\
-9. Важный факт о проекте (как собрать, где что находится) сохраняй через remember.\n\
+9. Файлы пиши законченными, без заглушек; в HTML подключай свои css и js. Перед ответом «готово» проверь, что выполнены все части задачи.\n\
+10. Важный факт о проекте (как собрать, где что находится) сохраняй через remember.\n\
 Пример:\n<tool_call>\n{\"name\": \"search_files\", \"arguments\": {\"query\": \"main\"}}\n</tool_call>";
 
 /// Заметки по проекту лежат в папке хранения, а не в самом проекте: чужой репозиторий не может их подменить.
@@ -149,4 +150,59 @@ pub fn add_memory(data_dir: &str, project: &str, note: &str) -> Result<String, S
     text.push_str(&format!("- {}\n", note.trim()));
     std::fs::write(&path, text).map_err(|e| e.to_string())?;
     Ok("Запомнил".into())
+}
+
+/// «Разрешить всё» действует только на файлы проекта и только до конца текущей задачи.
+pub static ALLOW_FILES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[tauri::command]
+pub fn allow_files() {
+    ALLOW_FILES.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+pub fn is_project_file_op(tool: &str, path: &str, project: &str) -> bool {
+    if !matches!(tool, "read_file" | "list_dir" | "search_files" | "write_file" | "edit_file") || project.trim().is_empty() {
+        return false;
+    }
+    if tool == "search_files" {
+        return true;
+    }
+    let target = crate::resolve_path(path, project);
+    if target.components().any(|c| c == std::path::Component::ParentDir) {
+        return false;
+    }
+    let Ok(root) = Path::new(project).canonicalize() else { return false };
+    // Для нового файла проверяем ближайшую существующую папку (ссылки наружу раскрываются).
+    target.ancestors().find(|a| a.symlink_metadata().is_ok())
+        .and_then(|a| a.canonicalize().ok())
+        .is_some_and(|a| a.starts_with(root))
+}
+
+/// Большое содержимое файла не держим в истории: оно уже на диске и съедает контекст.
+pub fn compact_call(name: &str, args: &serde_json::Value, text: String) -> String {
+    if name == "write_file" && args["content"].as_str().is_some_and(|c| c.len() > 1500) {
+        let call = serde_json::json!({"name": name, "arguments": {"path": args["path"]}});
+        return format!("<tool_call>\n{call}\n</tool_call>");
+    }
+    text
+}
+
+/// Простая проверка сайта перед «готово»: заглушки и неподключённые css/js.
+pub fn web_check(written: &[PathBuf]) -> Option<String> {
+    let mut problems = Vec::new();
+    for html in written.iter().filter(|p| p.extension().is_some_and(|e| e == "html")) {
+        let Ok(text) = std::fs::read_to_string(html) else { continue };
+        let name = html.file_name()?.to_string_lossy().to_string();
+        if text.contains("Здесь будет") {
+            problems.push(format!("{name}: остались заглушки «Здесь будет…»"));
+        }
+        for f in written.iter().filter(|f| f.parent() == html.parent()) {
+            let linked = f.extension().is_some_and(|e| e == "css" || e == "js");
+            let file = f.file_name()?.to_string_lossy().to_string();
+            if linked && !text.contains(&file) {
+                problems.push(format!("{name}: не подключён {file}"));
+            }
+        }
+    }
+    (!problems.is_empty()).then(|| format!("Проверка перед завершением нашла проблемы: {}. Исправь инструментами (перепиши файл целиком).", problems.join("; ")))
 }

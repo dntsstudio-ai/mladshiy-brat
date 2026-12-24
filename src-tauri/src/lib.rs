@@ -1,5 +1,6 @@
 mod agent;
 mod codex;
+mod skills;
 mod toolproto;
 use futures_util::StreamExt;
 use llama_cpp_2::{
@@ -455,6 +456,7 @@ struct ChatMeta {
     mode: String,
     updated: u64,
     count: usize,
+    project_dir: String,
 }
 
 fn chat_path(s: &Settings, id: &str) -> Result<PathBuf, String> {
@@ -477,10 +479,8 @@ fn list_chats(app: AppHandle, mode: String) -> Result<Vec<ChatMeta>, String> {
         let Ok(text) = fs::read_to_string(&path) else { continue };
         let Ok(c) = serde_json::from_str::<ChatData>(&text) else { continue };
         let cmode = if c.mode.is_empty() { "chat".to_string() } else { c.mode.clone() };
-        if cmode != mode {
-            continue;
-        }
-        out.push(ChatMeta { id: c.id, title: c.title, mode: cmode, updated: c.updated, count: c.messages.len() });
+        let _ = &mode; // «Чат» теперь один: показываем все беседы
+        out.push(ChatMeta { id: c.id, title: c.title, mode: cmode, updated: c.updated, count: c.messages.len(), project_dir: c.project_dir });
     }
     out.sort_by_key(|c| std::cmp::Reverse(c.updated));
     Ok(out)
@@ -1070,7 +1070,8 @@ fn fit_msgs(model: &LlamaModel, msgs: &mut Vec<Msg>, limit: usize) -> Vec<Msg> {
         if n <= limit { break; }
         let non_system = msgs.iter().filter(|m| m.role != "system").count();
         if non_system <= 1 { break; }
-        if let Some(i) = msgs.iter().position(|m| m.role != "system") {
+        let task = msgs.iter().rposition(|m| m.role == "user" && !m.content.starts_with("<tool_response>"));
+        if let Some(i) = (0..msgs.len()).find(|&i| msgs[i].role != "system" && Some(i) != task) {
             dropped.push(msgs.remove(i));
         } else {
             break;
@@ -1864,13 +1865,25 @@ fn run_chat(
     }
 
     let temp = if mode == "code" || tools { 0.4 } else { 0.7 };
+    for (name, text) in skills::pick(&s.data_dir, &last_user) {
+        if let Some(m) = msgs.iter_mut().rev().find(|m| m.role == "user") {
+            m.content.push_str(&format!("\n\n[Навык {name}]\n{text}"));
+            step(&format!("Включён навык: {name}"));
+        }
+    }
     const MAX_STEPS: usize = 40;
     let mut failures = 0;
+    agent::ALLOW_FILES.store(false, Ordering::SeqCst);
+    let mut done_log: Vec<String> = Vec::new();
+    let mut written: Vec<PathBuf> = Vec::new();
+    let mut checked = false;
+    if tools && !s.use_api && n_ctx < 8192 {
+        step("Окно контекста меньше 8192 — агент может забывать задачу. Увеличь в Настройках.");
+    }
     for round in 0..MAX_STEPS {
         if CANCEL.load(Ordering::SeqCst) { break; }
         phase("answering");
         step(if round == 0 { "Пишу ответ" } else { "Продолжаю ответ с учётом результата инструмента" });
-        agent::shrink(&mut msgs);
         let stop = if tools { Some("</tool_call>") } else { None };
         let text = if s.use_api {
             trim_for_api(&mut msgs);
@@ -1879,7 +1892,10 @@ fn run_chat(
             })?
         } else { with_engine(|e| {
             // Страховка: на длинных циклах с инструментами подрезаем историю без пересказа.
-            let _ = fit_msgs(&e.model, &mut msgs, limit);
+            if e.model.vocab().tokenize(build_prompt(&msgs).as_bytes(), false, true).len() > limit {
+                agent::shrink(&mut msgs);
+                let _ = fit_msgs(&e.model, &mut msgs, limit);
+            }
             generate_cached(e, &build_prompt(&msgs), n_ctx, th, if tools { 2048 } else { 1024 }, temp, stop, |t| {
                 let _ = ch.send(ChatEvent::Token(t.to_string()));
             })
@@ -1891,7 +1907,15 @@ fn run_chat(
             }
         }
         if !tools || CANCEL.load(Ordering::SeqCst) { break; }
-        let Some(inner) = toolproto::extract(&text) else { break };
+        let Some(inner) = toolproto::extract(&text) else {
+            let problem = if checked { None } else { agent::web_check(&written) };
+            let Some(problem) = problem else { break };
+            checked = true;
+            step("Проверяю результат: есть недоделки, исправляю");
+            msgs.push(msg("assistant", text.clone()));
+            msgs.push(msg("user", format!("<tool_response>\n{problem}\n</tool_response>")));
+            continue;
+        };
 
         let (name, args) = match serde_json::from_str::<Value>(&inner) {
             Ok(v) => (
@@ -1912,7 +1936,8 @@ fn run_chat(
                 Some((title, detail)) => {
                     phase("waiting");
                     step(&format!("Жду разрешения владельца: {title}"));
-                    let auto = s.auto_read && agent::is_safe_read(&name, args["path"].as_str().unwrap_or(""), &project_dir);
+                    let auto = (agent::ALLOW_FILES.load(Ordering::SeqCst) && agent::is_project_file_op(&name, args["path"].as_str().unwrap_or(""), &project_dir))
+                        || s.auto_read && agent::is_safe_read(&name, args["path"].as_str().unwrap_or(""), &project_dir);
                     if auto || ask_permission(&ch, &title, &detail) {
                         phase("tool");
                         step(&format!("Выполняю: {title}"));
@@ -1933,8 +1958,13 @@ fn run_chat(
             }
         };
         let _ = ch.send(ChatEvent::Token(format!("\n<tool_response>\n{}\n</tool_response>\n", truncate_chars(&result, 3000))));
-        msgs.push(msg("assistant", text));
-        msgs.push(msg("user", format!("<tool_response>\n{}\n</tool_response>\nНапоминание, задача владельца: {}", truncate_chars(&result, 6000), truncate_chars(&last_user, 600))));
+        msgs.push(msg("assistant", agent::compact_call(&name, &args, text)));
+        msgs.push(msg("user", format!("<tool_response>\n{}\n</tool_response>\nНапоминание, задача владельца: {}", truncate_chars(&result, 4000), format!("{}\nУже изменено: {}", truncate_chars(&last_user, 600), done_log.join("; ")))));
+        if (name == "write_file" || name == "edit_file") && !result.starts_with("Ошибка") && !result.starts_with("Владелец") {
+            let p = resolve_path(args["path"].as_str().unwrap_or(""), &project_dir);
+            done_log.push(format!("{name} {}", p.display()));
+            if !written.contains(&p) { written.push(p); }
+        }
         failures = if result.starts_with("Ошибка") || result.starts_with("Не удалось") { failures + 1 } else { 0 };
         if failures >= 4 {
             let _ = ch.send(ChatEvent::Notice("4 ошибки подряд — останавливаюсь. Уточни задачу или проверь папку проекта.".into()));
@@ -2420,6 +2450,8 @@ pub fn run() {
             codex::codex_run,
             codex::codex_stop,
             codex::codex_config,
+            skills::open_skills,
+            agent::allow_files,
             get_settings,
             save_settings,
             build_info,
