@@ -14,6 +14,8 @@ export type Settings = {
   apiUrl: string;
   apiKey: string;
   apiModel: string;
+  autoRead: boolean;
+  agentRules: string;
 };
 
 export type LocalModel = { name: string; path: string; bytes: number };

@@ -21,6 +21,7 @@ export default function SettingsView({
   build: BuildInfo | null;
 }) {
   const [s, setS] = useState(settings);
+  const [sec, setSec] = useState(0);
   const [msg, setMsg] = useState("");
   const [pin, setPin] = useState("");
   const [preset, setPreset] = useState(0);
@@ -85,6 +86,16 @@ export default function SettingsView({
         <div className="bar-right"><span className="muted">{msg}</span><button className="primary" onClick={() => save()}>Сохранить</button></div>
       </header>
 
+      <div className="subtabs">
+        {["Владелец", "Модель по API", "Модель и скорость", "Характер", "Хранилище"].map((n, i) => <button key={n} className={sec === i ? "primary" : "ghost"} onClick={() => setSec(i)}>{n}</button>)}
+      </div>
+
+      {sec === 0 && <>
+      <div className="form wide">
+        <label className="check">
+          <input type="checkbox" checked={s.autoRead} onChange={(e) => { const next = { ...s, autoRead: e.target.checked }; setS(next); save(next); }} /> Агент: читать файлы внутри папки проекта без вопроса (запись и команды всегда с разрешения)
+        </label>
+      </div>
       <h3>Владелец</h3>
       <div className="form wide">
         <label>Как тебя зовут
@@ -100,7 +111,8 @@ export default function SettingsView({
           {settings.pinHash && <button className="ghost danger" onClick={() => save({ ...s, pinHash: "" })}>Убрать PIN</button>}
         </div>
       </div>
-
+      </>}
+      {sec === 1 && <>
       <h3>Модель по API</h3>
       <div className="form wide">
         <label className="check">
@@ -127,7 +139,8 @@ export default function SettingsView({
         <p className="muted">В этом режиме переписка, уроки, фрагменты знаний и результаты инструментов отправляются на указанный сервер. Ключ хранится в settings.json без шифрования.</p>
         <button className="primary" onClick={() => save()}>Сохранить API</button>
       </div>
-
+      </>}
+      {sec === 2 && <>
       <h3>Модель и скорость</h3>
       <div className="form wide">
         <div className="status inline"><i className={engineStatus.includes("загружена в память") ? "dot ok" : "dot bad"} />{engineStatus}</div>
@@ -183,14 +196,22 @@ export default function SettingsView({
         </div>
         <span className="muted">{prog}</span>
       </div>
-
+      </>}
+      {sec === 3 && <>
+      <div className="form wide">
+        <label>Правила для агента (свои, по одному в строке)
+          <textarea rows={6} value={s.agentRules} placeholder="Например: после изменения кода запускай npm test" onChange={(e) => setS({ ...s, agentRules: e.target.value })} />
+        </label>
+        <button className="primary" onClick={() => save()}>Сохранить правила</button>
+      </div>
       <h3>Характер</h3>
       <div className="form wide">
         <label>Базовые инструкции
           <textarea rows={5} value={s.systemPrompt} onChange={(e) => setS({ ...s, systemPrompt: e.target.value })} />
         </label>
       </div>
-
+      </>}
+      {sec === 4 && <>
       <h3>Хранилище</h3>
       <div className="form wide">
         <label>Папка хранения (модели, чаты, знания, уроки) — например D:\MladshiyBrat
@@ -198,6 +219,7 @@ export default function SettingsView({
         </label>
         <small className="muted">Чаты лежат в подпапке chats как обычные .json-файлы. При смене папки перенеси каталоги chats, knowledge, lessons и models вручную.</small>
       </div>
+      </>}
     </div>
   );
 }

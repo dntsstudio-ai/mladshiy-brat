@@ -209,3 +209,5 @@ button { font: inherit; cursor: pointer; }
 .crashbar { display: flex; gap: 12px; align-items: center; justify-content: space-between; padding: 8px 18px; background: rgba(255,190,80,.12); border-bottom: 1px solid var(--warn); color: var(--warn); font-size: 12.5px; }
 .main { display: flex; flex-direction: column; }
 .main > .chatpage, .main > .page { flex: 1; height: auto; min-height: 0; }
+
+.subtabs { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 20px; padding-bottom: 12px; border-bottom: 1px solid rgba(128,128,128,.25); }

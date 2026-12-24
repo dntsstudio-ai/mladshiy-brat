@@ -1,3 +1,4 @@
+import Codex from "./Codex";
 import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { BuildInfo, LocalModel, Settings, hashPin } from "./api";
@@ -8,7 +9,7 @@ import Learn from "./Learn";
 import Draw from "./Draw";
 import SettingsView from "./Settings";
 
-type Tab = "chat" | "code" | "knowledge" | "learn" | "draw" | "settings";
+type Tab = "chat" | "code" | "knowledge" | "learn" | "draw" | "codex" | "settings";
 
 const SOON = [
   { icon: "film", title: "Видео и монтаж", sub: "ffmpeg + модели" },
@@ -101,6 +102,7 @@ export default function App() {
         </div>
         {nav("chat", "chat", "Чат")}
         {nav("code", "code", "Программирование")}
+        {nav("codex", "code", "Codex")}
         {nav("knowledge", "book", "Знания")}
         {nav("learn", "brain", "Обучение")}
         {nav("draw", "image", "Рисование")}
@@ -131,6 +133,7 @@ export default function App() {
         {/* Чаты не размонтируются при смене вкладки: генерация и черновики не теряются. */}
         <ChatView mode="chat" active={tab === "chat"} settings={settings} models={models} setModel={pick} />
         <ChatView mode="code" active={tab === "code"} settings={settings} models={models} setModel={pick} />
+        <Codex active={tab === "codex"} />
         {tab === "knowledge" && <Knowledge />}
         {tab === "draw" && <Draw />}
         {tab === "learn" && <Learn settings={settings} onSave={save} />}
