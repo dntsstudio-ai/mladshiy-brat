@@ -51,6 +51,7 @@ export default function App() {
   const [build, setBuild] = useState<BuildInfo | null>(null);
   const [unlocked, setUnlocked] = useState(false);
   const [crash, setCrash] = useState("");
+  const [more, setMore] = useState(false);
 
   const refresh = useCallback(async () => {
     try {
@@ -78,7 +79,6 @@ export default function App() {
   if (!settings) return <div className="boot">Загрузка…</div>;
   if (settings.pinHash && !unlocked) return <Lock hash={settings.pinHash} onOk={() => setUnlocked(true)} />;
 
-  const [more, setMore] = useState(false);
   const nav = (t: Tab, icon: string, label: string) => (
     <button className={`nav ${tab === t ? "on" : ""}`} onClick={() => setTab(t)}><Icon name={icon} />{label}</button>
   );
