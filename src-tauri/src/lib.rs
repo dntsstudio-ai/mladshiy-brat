@@ -1893,18 +1893,44 @@ fn run_chat(
         step("Окно контекста меньше 8192 — агент может забывать задачу. Увеличь в Настройках.");
     }
     let history = msgs.iter().filter(|m| m.role == "user").map(|m| m.content.as_str()).collect::<Vec<_>>().join("\n");
-    let site = tools && agent::wants_new_site(&last_user, &history, &project_dir);
+    let new_site = tools && agent::wants_new_site(&last_user, &history, &project_dir);
+    let edits = if tools && !new_site { agent::site_edit_files(&last_user, &project_dir) } else { vec![] };
+    let site = new_site || !edits.is_empty();
+    let files = if new_site { agent::SITE_FILES.to_vec() } else { edits };
+    let mut recent: Vec<String> = msgs.iter().rev().filter(|m| m.role == "user").take(3).map(|m| truncate_chars(&m.content, 300)).collect();
+    recent.reverse();
+    let request = if new_site { truncate_chars(&history, 1200) } else { recent.join("\n") };
     if site && project_dir.trim().is_empty() {
         let _ = ch.send(ChatEvent::Token("Сначала укажи папку проекта в поле над чатом, потом повтори просьбу.".into()));
     } else if site {
         let mut report = Vec::new();
         let mut html = String::new();
-        for (name, about) in agent::SITE_FILES {
+        if !new_site {
+            // Сначала чиним связи в готовой странице — это не зависит от модели.
+            let page = resolve_path("index.html", &project_dir);
+            if let Ok(old) = fs::read_to_string(&page) {
+                let fixed = agent::link_assets(old.clone());
+                if fixed != old && ((agent::ALLOW_FILES.load(Ordering::SeqCst)) || ask_permission(&ch, "Подключить стили и скрипт", &page.display().to_string())) {
+                    agent::remember(&page)?;
+                    fs::write(&page, fixed).map_err(|e| e.to_string())?;
+                    report.push("Подключил style.css и script.js в index.html".to_string());
+                }
+                html = format!("Разметка index.html:\n{old}");
+            }
+        }
+        for (name, about) in files {
             if CANCEL.load(Ordering::SeqCst) { break; }
+            if !new_site && fs::metadata(resolve_path(name, &project_dir)).map(|m| m.len() > 6000).unwrap_or(false) {
+                report.push(format!("{name}: файл слишком большой для этой модели, не трогаю"));
+                continue;
+            }
             step(&format!("Пишу файл {name}"));
             let ask = vec![
                 msg("system", "Ты веб-разработчик. Выводи ТОЛЬКО содержимое одного файла в блоке ```. Без вопросов и объяснений. Дизайн выбирай сам, тексты настоящие, на языке просьбы."),
-                msg("user", format!("Просьба: {}\n\nФайл: {name}. {about}\n{}", truncate_chars(&history, 1200), truncate_chars(&html, 2500))),
+                msg("user", format!("Просьба: {request}\n\nФайл: {name}. {about}\n{}\n{}", truncate_chars(&html, 2500), {
+                    let now = if new_site { String::new() } else { fs::read_to_string(resolve_path(name, &project_dir)).unwrap_or_default() };
+                    if now.is_empty() { now } else { format!("Текущий файл, верни его целиком с изменениями:\n{}", truncate_chars(&now, 4000)) }
+                })),
             ];
             let reply = if s.use_api {
                 api_generate(&s, &ask, false, |_| {})?
@@ -1924,16 +1950,17 @@ fn run_chat(
             let args = json!({ "path": name, "content": content });
             let target = resolve_path(name, &project_dir);
             let allowed = (agent::ALLOW_FILES.load(Ordering::SeqCst) && agent::is_project_file_op("write_file", name, &project_dir))
-                || ask_permission(&ch, "Создать файл", &format!("{}\n\n{}", target.display(), truncate_chars(&content, 3000)));
+                || ask_permission(&ch, "Записать файл", &format!("{}\n\n{}", target.display(), truncate_chars(&content, 3000)));
             if !allowed {
                 report.push(format!("{name}: ты не разрешил запись"));
                 continue;
             }
             match run_tool("write_file", &args, &project_dir) {
-                Ok(_) => report.push(format!("Создан {}", target.display())),
+                Ok(_) => report.push(format!("Записан {}", target.display())),
                 Err(e) => report.push(format!("{name}: {e}")),
             }
         }
+        report.push("Открой index.html (или нажми F5 в браузере).".to_string());
         let _ = ch.send(ChatEvent::Token(report.join("\n")));
     }
 

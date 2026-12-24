@@ -241,7 +241,8 @@ pub fn link_assets(html: String) -> String {
     let mut h = html;
     for (name, tag, before) in [("style.css", "<link rel=\"stylesheet\" href=\"style.css\">", "</head>"),
                                 ("script.js", "<script src=\"script.js\"></script>", "</body>")] {
-        if !h.contains(name) {
+        let attr = if name.ends_with("css") { format!("href=\"{name}\"") } else { format!("src=\"{name}\"") };
+        if !h.contains(&attr) {
             match h.find(before) {
                 Some(i) => h.insert_str(i, &format!("{tag}\n")),
                 None => h.push_str(tag),
@@ -249,4 +250,23 @@ pub fn link_assets(html: String) -> String {
         }
     }
     h
+}
+
+/// Правка готового сайта: какие файлы переписать. Пусто — это не просьба о правке.
+pub fn site_edit_files(last: &str, project: &str) -> Vec<(&'static str, &'static str)> {
+    let last = last.to_lowercase();
+    let has = |keys: &[&str]| keys.iter().any(|k| last.contains(k));
+    let change = ["измен", "обнов", "добав", "сдела", "исправ", "передела", "убер", "удали", "фон", "цвет", "стил", "дизайн", "красив", "светл", "темн", "тёмн", "не связан", "возьми", "кнопк", "текст", "güncelle", "değiştir", "ekle"];
+    if project.trim().is_empty() || !Path::new(project).join("index.html").is_file() || !has(&change) {
+        return vec![];
+    }
+    let mut files = Vec::new();
+    if has(&["добав", "убер", "удали", "текст", "раздел", "секци", "кнопк", "заголов", "ekle"]) {
+        files.push(SITE_FILES[0]);
+    }
+    files.push(SITE_FILES[1]);
+    if has(&["скрипт", "анимац", "кнопк", "меню"]) {
+        files.push(SITE_FILES[2]);
+    }
+    files
 }
