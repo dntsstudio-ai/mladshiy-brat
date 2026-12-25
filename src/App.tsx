@@ -95,8 +95,8 @@ export default function App() {
     <div className="app">
       <aside className="side">
         <div className="brand">
-          <div className="logo" />
-          <span>Младший брат</span>
+          <img src="/logo.png" alt="NEIL AI" width="32" height="32" />
+          <span>NEIL AI</span>
         </div>
         <button className="nav" onClick={() => { setTab("chat"); window.dispatchEvent(new Event("new-chat")); }}><Icon name="plus" />Новый чат</button>
         {nav("knowledge", "book", "Библиотека")}

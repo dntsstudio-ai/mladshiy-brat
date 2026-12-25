@@ -15,6 +15,7 @@ export type Settings = {
   apiKey: string;
   apiModel: string;
   autoRead: boolean;
+  autoWeb: boolean;
   agentRules: string;
 };
 

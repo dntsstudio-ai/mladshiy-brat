@@ -1,6 +1,6 @@
 [package]
 name = "mladshiy-brat"
-version = "0.18.0"
+version = "0.21.0"
 description = "Локальный ИИ-помощник"
 edition = "2021"
 

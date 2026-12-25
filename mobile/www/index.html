@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>NEIL AI</title>
+<style>
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{display:flex;flex-direction:column;font:16px/1.5 system-ui,sans-serif;background:#0f1117;color:#eef0f6;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+header,footer{display:flex;gap:8px;align-items:center;padding:10px}
+header b{flex:1}
+button,input,textarea,.file{font:inherit;border:0;border-radius:12px;padding:10px 14px;background:#1d2130;color:inherit}
+.main{background:#0038c0;color:#fff}
+#log{flex:1;overflow:auto;padding:12px}
+.m{white-space:pre-wrap;word-break:break-word;margin:8px 0;padding:10px 14px;border-radius:14px;background:#1d2130;user-select:text}
+.user{background:#0038c0;margin-left:40px}
+textarea{flex:1;resize:none}
+#set{display:none;flex-direction:column;gap:10px;padding:12px}
+#set.on{display:flex}
+.hello{display:block;width:180px;margin:15vh auto}
+small{opacity:.7}
+</style>
+</head>
+<body>
+<header><img src="logo.png" width="36" height="36" alt=""><b>NEIL AI</b><button id="new">Новый чат</button><button id="gear">⚙</button></header>
+<div id="set">
+  <input id="url" placeholder="Адрес API: https://…/v1 или http://192.168.…:11434/v1">
+  <input id="key" type="password" placeholder="Ключ (для своего ПК не нужен)">
+  <input id="model" placeholder="Название модели">
+  <button class="main" id="save">Сохранить</button>
+  <small>Переписка уходит на указанный сервер. Ключ хранится в памяти приложения без шифрования.</small>
+</div>
+<div id="log"></div>
+<footer><label class="file">📎<input id="file" type="file" hidden></label><textarea id="text" rows="2" placeholder="Напиши Нейлу…"></textarea><button class="main" id="send">➤</button></footer>
+<script>
+const $ = (id) => document.getElementById(id);
+const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
+const keep = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
+let chat = load('chat', []), cfg = load('cfg', {}), busy = false;
+function draw() {
+  $('log').replaceChildren(...chat.map((m) => Object.assign(document.createElement('div'), { className: 'm ' + m.role, textContent: m.content })));
+  if (!chat.length) $('log').append(Object.assign(document.createElement('img'), { src: 'logo.png', className: 'hello' }));
+  $('log').scrollTop = $('log').scrollHeight;
+}
+function address() {
+  const u = new URL((cfg.url || '').replace(/\/+$/, '') + '/chat/completions');
+  const home = /^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)\d+(\.\d+){0,2}$/.test(u.hostname);
+  if (u.protocol !== 'https:' && !home) throw new Error('Нужен https:// (http:// только для домашней сети)');
+  return u.href;
+}
+async function send() {
+  const content = $('text').value.trim();
+  if (!content || busy) return;
+  busy = true; $('send').disabled = true; $('new').disabled = true; $('text').value = '';
+  chat.push({ role: 'user', content }); draw();
+  try {
+    const url = address();
+    const headers = { 'Content-Type': 'application/json' };
+    if (cfg.key) headers.Authorization = 'Bearer ' + cfg.key;
+    const data = { model: cfg.model, messages: [{ role: 'system', content: 'Ты Нейл, младший брат: живой, честный помощник. Отвечай на языке собеседника.' }, ...chat.filter((m) => m.role !== 'error').slice(-20)] };
+    const http = window.Capacitor?.Plugins?.CapacitorHttp;
+    let status, body;
+    if (http) { const r = await http.post({ url, headers, data }); status = r.status; body = r.data; }
+    else { const r = await fetch(url, { method: 'POST', headers, body: JSON.stringify(data) }); status = r.status; body = await r.json(); }
+    if (typeof body === 'string') body = JSON.parse(body);
+    const answer = body?.choices?.[0]?.message?.content;
+    if (status >= 300 || !answer) throw new Error('HTTP ' + status + ': ' + JSON.stringify(body).slice(0, 300));
+    chat.push({ role: 'assistant', content: answer });
+  } catch (e) {
+    chat.push({ role: 'error', content: 'Ошибка: ' + e.message });
+  }
+  busy = false; $('send').disabled = false; $('new').disabled = false;
+  keep('chat', chat); draw();
+}
+$('send').onclick = send;
+$('new').onclick = () => { if (confirm('Удалить текущий чат и начать новый?')) { chat = []; keep('chat', chat); draw(); } };
+$('gear').onclick = () => $('set').classList.toggle('on');
+$('save').onclick = () => { cfg = { url: $('url').value.trim(), key: $('key').value.trim(), model: $('model').value.trim() }; keep('cfg', cfg); $('set').classList.remove('on'); };
+$('file').onchange = async (e) => {
+  const f = e.target.files[0]; e.target.value = '';
+  if (f && f.size <= 100000) $('text').value += `\n\nФайл ${f.name}:\n${(await f.text()).slice(0, 6000)}`;
+  else if (f) alert('Только текстовые файлы до 100 КБ');
+};
+for (const k of ['url', 'key', 'model']) $(k).value = cfg[k] || '';
+if (!cfg.url) $('set').classList.add('on');
+draw();
+</script>
+</body>
+</html>

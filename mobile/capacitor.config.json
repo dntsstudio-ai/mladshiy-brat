@@ -1,0 +1,3 @@
+{ "appId": "ai.neil.mobile", "appName": "NEIL AI", "webDir": "www",
+  "server": { "androidScheme": "http", "cleartext": true },
+  "plugins": { "CapacitorHttp": { "enabled": true } } }

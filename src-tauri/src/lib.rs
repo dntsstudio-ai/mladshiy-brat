@@ -1,5 +1,7 @@
 mod agent;
 mod codex;
+mod monitor;
+
 mod site;
 mod skills;
 mod toolproto;
@@ -152,6 +154,8 @@ struct Settings {
     #[serde(default)]
     auto_read: bool,
     #[serde(default)]
+    auto_web: bool,
+    #[serde(default)]
     agent_rules: String,
 }
 
@@ -191,6 +195,7 @@ fn load_settings(app: &AppHandle) -> Settings {
         api_key: String::new(),
         api_model: String::new(),
         auto_read: false,
+        auto_web: false,
         agent_rules: String::new(),
     }
 }
@@ -1569,10 +1574,12 @@ fn run_tool(name: &str, args: &Value, project_dir: &str) -> Result<String, Strin
         "undo_edit" => agent::undo(),
         "run_command" => run_command(&a("command"), project_dir),
         "web_search" => {
+            monitor::show(&format!("https://html.duckduckgo.com/html/?q={}", pct_encode(&a("query"))));
             let html = http_get_text(&format!("https://html.duckduckgo.com/html/?q={}", pct_encode(&a("query"))))?;
             Ok(truncate_chars(&html_to_text(&html), 5000))
         }
         "web_fetch" => {
+            monitor::show(&a("url"));
             let html = http_get_text(&a("url"))?;
             Ok(truncate_chars(&html_to_text(&html), 6000))
         }
@@ -1723,6 +1730,7 @@ async fn chat(
     project_dir: String,
     on_event: Channel<ChatEvent>,
 ) -> Result<(), String> {
+    monitor::attach(&app);
     let s = load_settings(&app);
     let ch = on_event.clone();
     let result = tokio::task::spawn_blocking(move || {
@@ -1885,6 +1893,7 @@ fn run_chat(
     }
     const MAX_STEPS: usize = 40;
     let mut failures = 0;
+    let mut touched_files = false;
     agent::ALLOW_FILES.store(false, Ordering::SeqCst);
     let mut done_log: Vec<String> = Vec::new();
     let mut written: Vec<PathBuf> = Vec::new();
@@ -2014,6 +2023,7 @@ fn run_chat(
                     phase("waiting");
                     step(&format!("Жду разрешения владельца: {title}"));
                     let auto = (agent::ALLOW_FILES.load(Ordering::SeqCst) && agent::is_project_file_op(&name, args["path"].as_str().unwrap_or(""), &project_dir))
+                        || (s.auto_web && !touched_files && matches!(name.as_str(), "web_search" | "web_fetch"))
                         || s.auto_read && agent::is_safe_read(&name, args["path"].as_str().unwrap_or(""), &project_dir);
                     if auto || ask_permission(&ch, &title, &detail) {
                         phase("tool");
@@ -2042,6 +2052,7 @@ fn run_chat(
             done_log.push(format!("{name} {}", p.display()));
             if !written.contains(&p) { written.push(p); }
         }
+        touched_files |= matches!(name.as_str(), "read_file" | "list_dir" | "search_files" | "run_command");
         failures = if result.starts_with("Ошибка") || result.starts_with("Не удалось") { failures + 1 } else { 0 };
         if failures >= 4 {
             let _ = ch.send(ChatEvent::Notice("4 ошибки подряд — останавливаюсь. Уточни задачу или проверь папку проекта.".into()));
@@ -2532,6 +2543,7 @@ pub fn run() {
             codex::codex_stop,
             codex::codex_config,
             skills::open_skills,
+            skills::install_skills,
             agent::interject,
             skills::profile_transfer,
             agent::allow_files,

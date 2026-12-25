@@ -23,6 +23,7 @@ export default function SettingsView({
   const [s, setS] = useState(settings);
   const [sec, setSec] = useState(0);
   const [moved, setMoved] = useState("");
+  const [repo, setRepo] = useState("");
   const [msg, setMsg] = useState("");
   const [pin, setPin] = useState("");
   const [preset, setPreset] = useState(0);
@@ -92,6 +93,11 @@ export default function SettingsView({
       </div>
 
       {sec === 0 && <>
+      <div className="form wide">
+        <label className="check">
+          <input type="checkbox" checked={s.autoWeb} onChange={(e) => { const next = { ...s, autoWeb: e.target.checked }; setS(next); save(next); }} /> Интернет без вопросов (пока агент в этой задаче не читал файлы и не запускал команды). Страницы видны в окне «Монитор Нейла»
+        </label>
+      </div>
       <div className="form wide">
         <label className="check">
           <input type="checkbox" checked={s.autoRead} onChange={(e) => { const next = { ...s, autoRead: e.target.checked }; setS(next); save(next); }} /> Агент: читать файлы внутри папки проекта без вопроса (запись и команды всегда с разрешения)
@@ -213,6 +219,13 @@ export default function SettingsView({
       </div>
       </>}
       {sec === 4 && <>
+      <div className="form wide">
+        <label>Навыки с GitHub (ставь только из источников, которым доверяешь)
+          <input value={repo} placeholder="https://github.com/владелец/репозиторий" onChange={(e) => setRepo(e.target.value)} />
+        </label>
+        <button className="ghost" disabled={!repo.trim()} onClick={() => { setMoved("Скачиваю…"); invoke<string>("install_skills", { url: repo }).then(setMoved).catch((e) => setMoved(String(e))); }}>Установить навыки</button>
+        <small className="muted">{moved === "?" ? "" : moved}</small>
+      </div>
       <div className="form wide">
         <b>Перенос на другой компьютер (Документы\neil-profile.zip)</b>
         <button className="ghost" onClick={() => invoke<string>("profile_transfer", { import: false }).then(setMoved).catch((e) => setMoved(String(e)))}>Экспорт: навыки, уроки, память, знания, чаты</button>

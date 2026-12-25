@@ -573,6 +573,18 @@ export default function ChatView({
         </div>
 
         <div className="composer">
+          <label className="ghost" title="Прикрепить текстовые файлы">📎
+            <input type="file" multiple hidden onChange={async (e) => {
+              const picked: File[] = Array.from(e.target.files || []);
+              e.target.value = "";
+              for (const f of picked) {
+                const text = f.size <= 200_000 ? await f.text() : "";
+                if (!text || text.includes("\u0000")) { say(`${f.name}: пока читаю только текстовые файлы до 200 КБ`); continue; }
+                const cut = text.length > 6000 ? "\n…(обрезано)" : "";
+                setInput((v) => `${v}\n\nФайл ${f.name}:\n\`\`\`\n${text.slice(0, 6000)}${cut}\n\`\`\``);
+              }
+            }} />
+          </label>
           <textarea
             value={input}
             placeholder={mode === "code" ? "Опиши задачу или вставь код… (Enter — отправить)" : "Напиши сообщение… (Enter — отправить, Shift+Enter — новая строка)"}
